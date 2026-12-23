@@ -33,6 +33,10 @@ PADS = {"left": LEFT, "back": BACK, "up": UP, "ok": OK, "menu": MENU, "right": R
 ASSETS = os.path.join(ROOT, "design", "assets")
 STEP = 1 / 30
 RATES = (8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000)
+BRIGHTEST = 26700                             # 밝기 조절 10단계의 백라이트 전류(uA). 화면 그림을 원래 밝기로 보이는 값
+KEY_FULL = 16 << 8                            # 펌웨어가 버튼 불에 주는 보통 밝기
+KEY_STEPS = 16                                # 버튼 불의 밝기를 나누는 단계 수
+GAMMA = 1 / 2.2                               # 빛의 양을 화면 픽셀 값으로 바꾸는 지수
 FULL_DB = -3                                  # 기기에서 음량을 끝까지 올렸을 때의 코덱 값. PC에서는 이것을 원음 크기로 본다
 
 
@@ -153,7 +157,7 @@ class Face:
         self.info = self.scales[self.size]
         c = self.info["canvas"]
         self.canvas = tk.Canvas(root, width=c["w"], height=c["h"], bg="#d9dade", highlightthickness=0)
-        self.items, self.photos = {}, {}
+        self.items, self.photos, self.keys = {}, {}, {}
         with Image.open(self.path("button_map")) as im:
             self.map = im.copy()
         for name in ("shadow", "body", "switch", "switch_hold", "switch_power"):
@@ -164,9 +168,11 @@ class Face:
             keys = np.array(im.convert("RGBA"))
         area = np.array(self.map)[at["y"]:at["y"] + at["h"], at["x"]:at["x"] + at["w"]]
         for k, bit in PADS.items():           # 불은 버튼마다 따로 켜지므로 버튼 지도대로 나눈다
-            one = keys.copy()
-            one[area != bit] = 0
-            self.put("light_" + k, Image.fromarray(one), at)
+            y, x = np.nonzero(area == bit)
+            top, left = y.min(), x.min()
+            one = np.where((area == bit)[..., None], keys, 0)[top:y.max() + 1, left:x.max() + 1].astype(np.uint8)
+            self.put("light_" + k, Image.fromarray(one), dict(x=at["x"] + left, y=at["y"] + top))
+            self.keys[k] = one, {}
         self.add("glare")
 
     def path(self, name):
@@ -178,21 +184,32 @@ class Face:
 
     def put(self, name, im, at):
         self.photos[name] = ImageTk.PhotoImage(im)
-        self.items[name] = self.canvas.create_image(at["x"], at["y"], anchor="nw", image=self.photos[name])
+        self.items[name] = self.canvas.create_image(int(at["x"]), int(at["y"]), anchor="nw", image=self.photos[name])
 
     def show(self, name, on):
         self.canvas.itemconfig(self.items[name], state="normal" if on else "hidden")
 
     def state(self, lights, switch, lit):
-        """lights: 불이 켜진 버튼 비트, switch: "switch", "switch_hold", "switch_power", lit: 켜져 있음"""
-        for k, bit in PADS.items():
-            self.show("light_" + k, lights & bit)
+        """lights: 버튼마다 불의 밝기 단계(0 = 꺼짐, KEY_STEPS = 보통), switch: "switch", "switch_hold", "switch_power", lit: 켜져 있음"""
+        for k, step in zip(PADS, lights):
+            self.show("light_" + k, step)
+            if step:
+                one, made = self.keys[k]
+                if step not in made:          # 밝기마다 한 번만 만든다
+                    im = one.copy()
+                    im[..., 3] = im[..., 3] * (step / KEY_STEPS) ** GAMMA
+                    made[step] = ImageTk.PhotoImage(Image.fromarray(im))
+                self.canvas.itemconfig(self.items["light_" + k], image=made[step])
         for s in ("switch", "switch_hold", "switch_power"):
             self.show(s, s == switch)
         self.canvas.itemconfig(self.screen, state="normal" if lit else "hidden")
 
-    def draw(self, im):
+    def draw(self, im, light=BRIGHTEST):
+        """light: 백라이트 전류(uA)"""
         s = self.info["screen"]
+        if light < BRIGHTEST:
+            k = (light / BRIGHTEST) ** GAMMA
+            im = im.point(lambda v: int(v * k))
         if im.size != (s["w"], s["h"]):
             im = im.resize((s["w"], s["h"]), Image.NEAREST if s["pixel"] == int(s["pixel"]) else Image.BICUBIC)
         self.photo = ImageTk.PhotoImage(im)
@@ -338,8 +355,12 @@ class App:
         self.m = None
         return n
 
+    def glow(self):
+        """펌웨어가 터치 칩에 켜라고 한 불의 밝기 단계. 서서히 켜지고 꺼지는 것은 코어가 계산한다."""
+        return [min(KEY_STEPS, round(L.t10_light(self.m.m, b) * KEY_STEPS / KEY_FULL)) if self.m else 0 for b in PADS.values()]
+
     def look(self):
-        self.lights = L.t10_lights(self.m.m) if self.m else 0          # 펌웨어가 터치 칩에 켜라고 한 불
+        self.lights = self.glow()
         self.face.state(self.lights, "switch_power" if self.pushing else "switch_hold" if self.locked else "switch", self.m is not None)
 
     def touch(self, bit, down):
@@ -421,11 +442,10 @@ class App:
             self.root.title(self.label() + (" - 꺼짐" if n >= 0 else f" - 꺼짐 (사용자 폴더에 반영 실패 {n})"))
             self.look()
             return
-        if L.t10_lights(self.m.m) != self.lights:
+        if self.glow() != self.lights:
             self.look()
-        im = compose(self.m)
-        if im:
-            self.face.draw(im)
+        im = compose(self.m) or Image.new("RGB", (240, 320))           # LCD가 꺼져 있으면 검은 화면
+        self.face.draw(im, L.t10_backlight(self.m.m))
         wait = STEP - (time.perf_counter() - t0)
         self.timer = self.root.after(max(1, int(wait * 1000)), self.tick)
 

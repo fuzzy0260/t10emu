@@ -28,7 +28,8 @@ struct t10 {
     uint32_t ext[5];                        /* levels driven into the GPIO pins from outside, ports A..E */
     uint16_t adc[8]; uint8_t adcq[8]; int nadc;   /* channel levels (10 bit), finished conversions */
     t10bt bt; uint32_t dll, ier, rxpos, thre; uint64_t txend;     /* UART0: divisor latch, interrupt enable, DMA write position, "transmitter empty" pending, end of transmission */
-    struct { uint16_t reg[1024], ptr; uint8_t shift, addr, scl, sda; int bit, nbyte, state; } tp;     /* touch chip on I2C */
+    struct { uint16_t reg[1024], ptr; uint8_t shift, addr, scl, sda; int bit, nbyte, state; uint32_t lit; uint64_t turn[7]; } tp;     /* touch chip on I2C */
+    struct { uint64_t edge; uint8_t pin, on, n, addr, reg[6]; } bl;          /* backlight driver */
     int64_t clock; uint32_t rtcset[7]; int rtcdirty;      /* seconds at tick 0; values being set */
     int idle;                               /* the scheduler found nothing to run */
     uint32_t dmapos; uint64_t dmanext;      /* GDMA channel 0 -> I2S: read position in the buffer, end of the current block */
@@ -151,6 +152,17 @@ static void tp_load(t10 *m)                  /* next byte to send */
     if (m->tp.nbyte & 1) { if (m->tp.ptr == TP_BUTTONS) tp_drive(m, TP_ATTN, 1); m->tp.ptr++; }
     m->tp.nbyte++; m->tp.bit = 0;
 }
+static uint32_t led_mask(const t10 *m) { return m->tp.reg[0x0E] & m->tp.reg[0x0E] >> 8 & m->tp.reg[0x22] & 0x7F; }
+#define LED_FADE (T10_TPS * 2 / 5)
+static void led_turn(t10 *m)                 /* note when each LED was switched; one that is still fading turns back from where it is */
+{
+    uint32_t v = led_mask(m);
+    for (int i = 0; i < 7; i++) if ((v ^ m->tp.lit) >> i & 1) {
+        uint64_t t = now(m) - m->tp.turn[i];
+        m->tp.turn[i] = now(m) - (t < LED_FADE ? LED_FADE - t : 0);
+    }
+    m->tp.lit = v;
+}
 static int tp_byte(t10 *m, uint8_t v)        /* received one; 1 = acknowledge */
 {
     int n = m->tp.nbyte++;
@@ -161,6 +173,7 @@ static int tp_byte(t10 *m, uint8_t v)        /* received one; 1 = acknowledge */
     else {
         m->tp.reg[m->tp.ptr & 1023] |= v;
         if (m->trace) m->trace(m->tud, 'T', m->tp.ptr, m->tp.reg[m->tp.ptr & 1023], u5_get_reg(m->cpu, 14), now(m));
+        if (m->tp.ptr == 0x0E || m->tp.ptr == 0x22) led_turn(m);
         m->tp.ptr++;
     }
     return 1;
@@ -199,9 +212,52 @@ static void tp_pins(t10 *m)                  /* after every change of the port's
 uint32_t t10_lights(t10 *m)                 /* register 0x0E: outputs in the high byte, levels in the low byte; one LED per button */
 {
     static const uint8_t button[7] = { 0x04, 0x02, 0x08, 0x10, 0x20, 0x40, 0x80 };          /* as in the firmware's tables at 0x2035A2B5 and 0x2035A2BC */
-    uint32_t v = m->tp.reg[0x0E] & m->tp.reg[0x0E] >> 8 & m->tp.reg[0x22], on = 0;
+    uint32_t v = led_mask(m), on = 0;
     for (int i = 0; i < 7; i++) if (v >> i & 1) on |= button[i];
     return on;
+}
+/* Registers 0x24..0x27 hold one byte per LED, low byte first: brightness in bits 0..4, effect in bits 5..7. What the effects look like is
+ * a guess from when the firmware uses them: 0 = at once, 2 = fade when switched, 6 and 7 (while charging) = swell and fade repeatedly. */
+#define LED_SWELL (T10_TPS * 2ull)
+int t10_light(t10 *m, uint32_t button)       /* 0..31 << 8 */
+{
+    static const uint8_t led[8] = { 0, 1, 0, 2, 3, 4, 5, 6 };                /* by bit number of the button */
+    int b = 1, i, on, fx; uint32_t v, k = 256; uint64_t t;
+    while (b < 7 && !(button >> b & 1)) b++;
+    i = led[b]; v = m->tp.reg[0x24 + i / 2] >> (i & 1 ? 8 : 0) & 0xFF;
+    on = m->tp.lit >> i & 1; fx = v >> 5; t = now(m) - m->tp.turn[i];
+    if (fx >= 6 && on) { t %= LED_SWELL; k = (uint32_t)((t < LED_SWELL / 2 ? t : LED_SWELL - t) * 512 / LED_SWELL); }
+    else if (fx == 2 && t < LED_FADE) { k = (uint32_t)(t * 256 / LED_FADE); if (!on) k = 256 - k; }
+    else if (!on) k = 0;
+    return (int)((v & 31) * k);
+}
+/* ---- LCD backlight: AAT3151 on GPIO A26. Bursts of rising edges: 17..21 choose a register, 1..16 set it; a burst ends when the pin
+ * stays high for 0.5 ms, and 0.5 ms low switches the driver off. Tables from the data sheet (AnalogicTech 3151.2007.03). ---- */
+#define BL_LATCH (T10_TPS / 2000)
+static void bl_settle(t10 *m)
+{
+    if (now(m) - m->bl.edge < BL_LATCH) return;
+    if (!m->bl.pin) { m->bl.on = 0; m->bl.n = 0; m->bl.addr = 1; memset(m->bl.reg, 1, sizeof m->bl.reg); return; }
+    if (m->bl.n > 16) { if (m->bl.n <= 21) m->bl.addr = m->bl.n - 16; }
+    else if (m->bl.n) { if (m->bl.addr == 1) m->bl.reg[2] = m->bl.reg[3] = m->bl.n; else m->bl.reg[m->bl.addr] = m->bl.n; }
+    m->bl.n = 0;
+}
+static void bl_pin(t10 *m)
+{
+    uint8_t v = (*slot(m, 0xF005A020) & *slot(m, 0xF005A024)) >> 26 & 1;
+    if (v == m->bl.pin) return;
+    bl_settle(m);
+    m->bl.pin = v; m->bl.edge = now(m);
+    if (v) { m->bl.on = 1; if (m->bl.n < 255) m->bl.n++; }
+}
+int t10_backlight(t10 *m)                    /* microamperes per LED */
+{
+    static const uint16_t ma20[17] = { 0, 20000, 17800, 15900, 14300, 12700, 11100, 10200, 8900, 7900, 7000, 6300, 5700, 5100, 4400, 4100, 0 };
+    static const uint16_t low[4] = { 50, 500, 1000, 2000 };
+    bl_settle(m);
+    if (!m->bl.on) return 0;
+    if (m->bl.reg[4] == 4) return m->bl.reg[5] > 8 ? low[(m->bl.reg[5] - 9) & 3] : 0;
+    return ma20[m->bl.reg[2]] * (m->bl.reg[4] == 2 ? 6 : m->bl.reg[4] == 3 ? 3 : 4) / 4;
 }
 void t10_touch(t10 *m, uint32_t buttons)
 {
@@ -494,7 +550,7 @@ static void wr32(t10 *m, uint32_t pa, uint32_t v)
         if (k == 0x8) *d |= v; else if (k == 0xC) *d &= ~v; else if (k == 0x10) *d ^= v;
     }
     if ((pa & ~0x1Fu) == 0xF005A060) tp_pins(m);
-    if ((pa & ~0x1Fu) == 0xF005A020) wm_pins(m);
+    if ((pa & ~0x1Fu) == 0xF005A020) { bl_pin(m); wm_pins(m); }
 }
 
 /* ---- codec: write-only I2C slave on port A (SCL bit 0, SDA bit 1), address 0x34, register and value one byte each ---- */
@@ -665,6 +721,7 @@ t10 *t10_new(const uint8_t *rom, uint32_t size)
     for (int i = 0; i < NTIMER; i++) m->tm[i].next = UINT64_MAX;
     for (int i = 0; i < 32; i++) m->prio[i] = (uint8_t)i;
     for (int i = 0; i < 8; i++) m->adc[i] = 0x3FF;
+    m->bl.addr = 1; memset(m->bl.reg, 1, sizeof m->bl.reg);
     m->ext[TP_PORT] = TP_SCL | TP_SDA; m->tp.scl = m->tp.sda = 1;       /* ATTN low: the chip reports its power-up */
     m->clock = days(2008, 6, 1) * 86400;
     t10bt_init(&m->bt, T10_TPS / 1000); m->bt.log = bt_log; m->bt.ud = m;
