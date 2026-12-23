@@ -5,7 +5,7 @@
 오른쪽 옆 스위치: 아래쪽을 3초쯤 누르면(P) 꺼지고 다시 누르면 켜진다. 위쪽을 누르면(H) 홀드가 걸리고 풀린다.
 위쪽 "버전/UI" 메뉴에서 삼성이 배포한 버전과 UI를 골라 바꾼다(firmware/samsung/에 공식 zip 필요). 고른 것은 다음에도 쓴다.
 기기가 음성 녹음을 하는 동안에만 PC의 기본 마이크를 연다(-M이면 쓰지 않고 무음으로 녹음).
-소리는 sounddevice가 설치되어 있으면 나온다(-m이면 끔). 크기는 기기 음량을 따르고, "소리" 메뉴의 "최고 볼륨 고정"을 켜면 항상 원음 크기다. 창을 닫으면 기기에서 바뀐 내용을 사용자 폴더에 반영한다."""
+소리는 sounddevice가 설치되어 있으면 나온다(-m이면 끔). 크기는 기기 음량을 따르고, "소리" 메뉴의 "켤 때 볼륨 30으로 시작"을 끄면 펌웨어 원래대로 마지막 볼륨(최대 15)으로 시작한다. 창을 닫으면 기기에서 바뀐 내용을 사용자 폴더에 반영한다."""
 import argparse
 import collections
 import json
@@ -245,7 +245,7 @@ class App:
         self.names = firmware.names()
         self.choice = tk.StringVar()
         self.loud_memo = os.path.join(data, "full_volume.txt")
-        self.loud = tk.BooleanVar(value=os.path.exists(self.loud_memo) and open(self.loud_memo).read().strip() == "1")
+        self.loud = tk.BooleanVar(value=not os.path.exists(self.loud_memo) or open(self.loud_memo).read().strip() != "0")
         self.menu()
         if remember and os.path.exists(self.memo):
             saved = open(self.memo, encoding="utf-8").read().strip()
@@ -273,15 +273,13 @@ class App:
             top.add_command(label="firmware/samsung/에 공식 zip이 없습니다", state="disabled")
         snd = tk.Menu(bar, tearoff=False)
         bar.add_cascade(label="소리", menu=snd)
-        snd.add_checkbutton(label="최고 볼륨 고정 (기기 음량 무시)", variable=self.loud, command=self.set_loud)
+        snd.add_checkbutton(label="켤 때 볼륨 30으로 시작", variable=self.loud, command=self.set_loud)
         self.root.config(menu=bar)
 
     def set_loud(self):
-        """켜면 기기 음량과 상관없이 원음 크기로 낸다. 끄면 기기 음량(코덱 값)을 따른다. 다음에 켤 때도 그대로다."""
+        """다음에 기기를 켤 때부터 적용된다."""
         with open(self.loud_memo, "w") as f:
             f.write(str(int(self.loud.get())))
-        if self.m:
-            L.t10_set_full_volume(self.m.m, int(self.loud.get()))
 
     def label(self):
         return "YP-T10" + (" - " + " ".join(firmware.split(self.name)).strip() if self.name else "")
@@ -359,7 +357,7 @@ class App:
         self.store = Storage(self.data, hidden=where and os.path.join(where, "hidden.img"))
         self.m = T10(os.path.join(where, "rom") if where else self.rom)
         self.m.attach(self.store)
-        L.t10_set_full_volume(self.m.m, int(self.loud.get()))
+        L.t10_set_start_volume(self.m.m, 30 if self.loud.get() else 0)
         self.held = self.finger = 0
         self.locked = self.pushing = False    # 홀드가 걸린 채로 켜면 펌웨어가 스스로 끈다
         self.look()

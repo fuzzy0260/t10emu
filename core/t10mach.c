@@ -37,7 +37,7 @@ struct t10 {
     uint32_t dmapos; uint64_t dmanext;      /* GDMA channel 0 -> I2S: read position in the buffer, end of the current block */
     struct { uint8_t scl, sda, on, shift, byte[3]; int bit, n; uint8_t reg[256]; } wm;      /* codec on the I2C bus of port A */
     int16_t *mic; uint32_t micw, micr;      /* microphone samples waiting to be recorded: same kind of ring */
-    int full_volume, gain_set; float gain[2];                       /* t10_play: ignore the volume; gain reached so far */
+    int start_volume, started, gain_set; float gain[2];             /* t10_set_start_volume; gain t10_play has reached */
     int16_t *pcm; uint32_t pcmw, pcmr;      /* samples sent to the codec: ring of PCM_FRAMES stereo frames, counters */
     struct { t10m4v *m4v; t10vc1 *vc1; uint32_t base, tx, cmd, reply[8]; int ntx, nreply; uint64_t due; } sub;      /* second CPU: mailbox and what runs in its place */
     uint32_t watch[64]; int nwatch;
@@ -597,12 +597,11 @@ int t10_volume(const t10 *m, int ch)         /* headphone gain in dB; T10_MUTE =
     uint8_t v = m->wm.reg[ch ? 0x6F : 0x6D];
     return (v & 0x40) || !(v & 0x3F) || (m->wm.reg[0x14] & 0x40) ? T10_MUTE : (v & 0x3F) - 57;
 }
-void t10_set_full_volume(t10 *m, int on) { m->full_volume = on != 0; }
 uint32_t t10_play(t10 *m, int16_t *dst, uint32_t frames)
 {
     uint32_t n = t10_audio(m, dst, frames), ramp = n < 128 ? n : 128;
     for (int c = 0; c < 2 && n; c++) {
-        int db = m->full_volume ? (m->wm.reg[0x14] & 0x40 ? T10_MUTE : T10_LOUDEST) : t10_volume(m, c);
+        int db = t10_volume(m, c);
         float to = db == T10_MUTE ? 0.f : db >= T10_LOUDEST ? 1.f : powf(10.f, (db - T10_LOUDEST) / 20.f), from = m->gain_set ? m->gain[c] : to;
         for (uint32_t i = 0; i < n; i++)                /* short ramp: a volume step must not click */
             dst[i * 2 + c] = (int16_t)floorf(dst[i * 2 + c] * (i < ramp ? from + (to - from) * (float)(i + 1) / (float)ramp : to) + .5f);
@@ -661,17 +660,34 @@ static void mmio_wr(void *ud, uint32_t pa, uint32_t v, int size, int *fail)
 static int disk_hle(t10 *m, uint32_t pc);
 /* Addresses that differ between firmware versions (NOTES.md 2-10).
  * idle: the scheduler's loop that spins until hisr or task changes, which only an interrupt can do.
- * nand: the NAND driver's first entry point; the others follow at fixed distances. drv, flag: its data. */
-static const struct fw { const char *name; uint32_t size, idle, hisr, task, nand, drv, flag; } FW[] = {
-    {"V3.03 MSC", 3566248, 0x2028674C, 0x21165324, 0x21165300, 0x20039F00, 0x2042E648, 0x2035A481},
-    {"V3.03 MTP", 3566248, 0x20286748, 0x21165324, 0x21165300, 0x20039EF4, 0x2042E648, 0x2035A4C1},
-    {"V3.06 MSC", 3566536, 0x20286864, 0x21165444, 0x21165420, 0x20039F10, 0x2042E768, 0x2035A599},
-    {"V3.06 MTP", 3566536, 0x20286864, 0x21165444, 0x21165420, 0x20039F04, 0x2042E768, 0x2035A5E1},
-    {"V3.07 MSC", 3566568, 0x20286888, 0x21165464, 0x21165440, 0x20039F10, 0x2042E788, 0x2035A5B9},
-    {"V3.07 MTP", 3566568, 0x20286888, 0x21165464, 0x21165440, 0x20039F04, 0x2042E788, 0x2035A601},
+ * nand: the NAND driver's first entry point; the others follow at fixed distances. drv, flag: its data.
+ * limit: "ldrb r1,[r0,#0x72]; cmp r1,#15; movhi; strbhi", lowering the saved volume at power-on. chime: "mov r0,#12" before the start-up sound. */
+static const struct fw { const char *name; uint32_t size, idle, hisr, task, nand, drv, flag, limit, chime; } FW[] = {
+    {"V3.03 MSC", 3566248, 0x2028674C, 0x21165324, 0x21165300, 0x20039F00, 0x2042E648, 0x2035A481, 0x2006DC18, 0x200984D0},
+    {"V3.03 MTP", 3566248, 0x20286748, 0x21165324, 0x21165300, 0x20039EF4, 0x2042E648, 0x2035A4C1, 0x2006F680, 0x20099F68},
+    {"V3.06 MSC", 3566536, 0x20286864, 0x21165444, 0x21165420, 0x20039F10, 0x2042E768, 0x2035A599, 0x2006DC54, 0x200985A0},
+    {"V3.06 MTP", 3566536, 0x20286864, 0x21165444, 0x21165420, 0x20039F04, 0x2042E768, 0x2035A5E1, 0x2006F6BC, 0x2009A03C},
+    {"V3.07 MSC", 3566568, 0x20286888, 0x21165464, 0x21165440, 0x20039F10, 0x2042E788, 0x2035A5B9, 0x2006DC54, 0x200985B4},
+    {"V3.07 MTP", 3566568, 0x20286888, 0x21165464, 0x21165440, 0x20039F04, 0x2042E788, 0x2035A601, 0x2006F6BC, 0x2009A050},
 };
 enum { IDLE_CODE = 0xE5920000, NAND_CODE = 0xE92D407C };
 static uint32_t word(t10 *m, uint32_t a) { uint8_t *p = phys(m, a, 4); uint32_t v = 0; if (p) memcpy(&v, p, 4); return v; }
+static void put(t10 *m, uint32_t a, uint32_t v, int n) { uint8_t *p = phys(m, a, n); if (p) memcpy(p, &v, n); }
+enum { VOLUME = 0x72 };                       /* offset in the settings, r0 at fw.limit */
+static int start_hle(t10 *m, uint32_t pc)
+{
+    if (pc == m->fw->chime && !m->started) { u5_set_reg(m->cpu, 0, (uint32_t)m->start_volume); u5_branch(m->cpu, pc + 4); return 1; }
+    if (pc == m->fw->limit) { m->started = 1; put(m, u5_get_reg(m->cpu, 0) + VOLUME, (uint32_t)m->start_volume, 1); u5_branch(m->cpu, pc + 16); return 1; }
+    return 0;
+}
+void t10_set_start_volume(t10 *m, int v)
+{
+    const struct fw *f = m->fw; int first = !m->start_volume;
+    if (!f || word(m, f->limit) != 0xE5D01072 || word(m, f->limit + 4) != 0xE351000F || word(m, f->limit + 8) != 0x83A0100F
+        || word(m, f->limit + 12) != 0x85C01072 || word(m, f->chime) != 0xE3A0000C) return;
+    m->start_volume = v < 0 ? 0 : v > 30 ? 30 : v;
+    if (first && m->start_volume) { u5_hle_add(m->cpu, f->limit); u5_hle_add(m->cpu, f->chime); }
+}
 static int on_watch(u5cpu *c, uint32_t pc, void *ud)
 {
     t10 *m = ud;
@@ -681,6 +697,7 @@ static int on_watch(u5cpu *c, uint32_t pc, void *ud)
     }
     for (int i = 0; i < m->nwatch; i++)
         if (m->watch[i] == pc) { if (m->trace) m->trace(m->tud, 'H', pc, u5_get_reg(c, 0), u5_get_reg(c, 14), now(m)); break; }
+    if (m->start_volume && start_hle(m, pc)) return 1;
     return m->disk && m->fw ? disk_hle(m, pc) : 0;
 }
 void t10_watch(t10 *m, uint32_t pc)
@@ -697,7 +714,6 @@ void t10_pin(t10 *m, int port, int bit, int level)
 enum { NAND_INIT = 0, NAND_READ = 0xAC, NAND_WRITE = 0x1A4, NAND_HDREAD = 0x2E0, NAND_HDWRITE = 0x37C,
        NAND_IOCTL = 0x414, NAND_SERIAL = 0x818, HIDDEN_SECTORS = 0x2A20A };
 
-static void put(t10 *m, uint32_t a, uint32_t v, int n) { uint8_t *p = phys(m, a, n); if (p) memcpy(p, &v, n); }
 
 static void nand_mount(t10 *m)               /* the driver's record: state, total, cylinders, heads, sectors */
 {
