@@ -8,7 +8,8 @@
 
 typedef struct t10 t10;
 /* kind: 'R' or 'W' = first access to an unmodelled register from this address,
- *       'X' = bus error, 'H' = watch point (t10_watch) */
+ *       'D' = refused disk request, 'X' = bus error, 'H' = watch point (t10_watch),
+ *       'B' = Bluetooth command (addr = opcode, val = parameter length) */
 typedef void (*t10_trace_fn)(void *ud, int kind, uint32_t addr, uint32_t val, uint32_t pc, uint64_t tick);
 
 U5API t10     *t10_new(const uint8_t *rom, uint32_t size);
@@ -24,5 +25,10 @@ U5API void     t10_set_reg(t10 *m, uint32_t pa, uint32_t v);
 U5API void     t10_watch(t10 *m, uint32_t pc);             /* trace 'H' (val = r0) each time pc is reached */
 U5API void     t10_pin(t10 *m, int port, int bit, int level);  /* outside level of a GPIO pin; port 0 = A */
 U5API void     t10_adc(t10 *m, int ch, int value);         /* ADC input level, 0..1023; channel 0 = battery */
+/* Storage: the firmware's own NAND driver (V3.06) is replaced at its sector interface.
+ * drive 0 = user drive, 1 = hidden area (fonts, images, settings). 512-byte sectors, 0 = ok. */
+enum { T10_USER = 0, T10_HIDDEN = 1 };
+typedef int (*t10_disk_fn)(void *ud, int drive, int write, uint32_t lba, uint32_t n, uint8_t *buf);
+U5API void     t10_set_disk(t10 *m, t10_disk_fn fn, void *ud, uint32_t user_sectors);
 U5API uint32_t t10_irq_count(const t10 *m, int n);
 #endif

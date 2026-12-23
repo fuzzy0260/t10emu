@@ -7,7 +7,7 @@ Samsung YP-T10 MP3 플레이어(Telechips **TCC7801**, 320×240 LCD)를 소프�
 
 ## 현재 상태 (2026-12-23)
 
-**부팅 화면까지 나옵니다.** V3.06 펌웨어가 OS를 시작하고 초기화를 마친 뒤 NAND를 찾습니다. 저장장치가 아직 없어서 메뉴 화면으로는 넘어가지 못합니다.
+**시작 화면("Welcome T10")까지 나옵니다.** V3.06 펌웨어가 PC 폴더를 드라이브로 읽고, `T10.RSC`를 스스로 설치합니다. 터치 칩이 아직 없어서 메뉴로는 넘어가지 못합니다.
 
 | 단계 | 상태 |
 |---|---|
@@ -16,7 +16,7 @@ Samsung YP-T10 MP3 플레이어(Telechips **TCC7801**, 320×240 LCD)를 소프�
 | 2. 부팅 | 완료: 초기화 끝까지 진행 |
 | 3. 첫 화면 | 완료: 부팅 그림과 애니메이션 |
 | 4. 버튼과 터치 입력 | 시작 전 |
-| 5. 저장장치 | 시작 전 |
+| 5. 저장장치 | 완료: 사용자 드라이브는 PC 폴더, 리소스는 `hidden.img` |
 | 6. 음악 재생 | 시작 전 |
 | 7. 동영상 | 6단계 뒤에 진행 여부 판단 |
 
@@ -27,14 +27,25 @@ Visual Studio(C++)와 Python(numpy, pillow)이 필요합니다. `firmware/`에 `
 ```
 core\build.bat
 python core\test\boot_check.py
-python tools\boot.py -t 4 -q -s 1 3.9
+python core\test\storage_check.py
 ```
+
+처음 한 번은 `data\user\`에 `T10.RSC`를 복사하고 켭니다. 펌웨어가 설치를 마치면 파일을 지웁니다(`data\trash`로 이동). 그다음 다시 켭니다.
+
+```
+python tools\boot.py -t 5 -q -d data -s 4.9
+python tools\boot.py -t 3 -q -d data -s 2.9
+```
+
+이후 `data\user\`가 기기의 드라이브입니다. 켜기 전에 넣은 파일이 기기에 보이고, 기기에서 바뀐 내용은 끌 때 폴더에 반영됩니다.
 
 `boot.py`는 펌웨어 로그를 출력하고 지정한 시각의 화면을 `screens/`에 저장합니다.
 
 ## 폴더
 
 - `core/`: C 에뮬레이터 코어. `t10mach.c`가 TCC7801, `u5cpu.c`는 u5emu에서 복사한 ARM926 코어(메모리 영역 한도만 8→24)
+- `core/u5folder.c`, `core/t10store.py`: PC 폴더 드라이브(u5emu에서 복사)와 숨은 영역
+- `core/t10bt.c`: 블루투스 칩의 명령 응답만 흉내 내는 모델
 - `NOTES.md`: 하드웨어, 펌웨어 형식, 위험 요소, 출처
 - `tools/boot.py`, `tools/screen.py`: 부팅 로그와 화면 캡처
 - `tools/t10info.py`: ROM의 CRC와 RSC 구역 검사

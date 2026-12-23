@@ -1,5 +1,6 @@
 /* t10mach - see t10mach.h. Register facts: NOTES.md section 3. */
 #include "t10mach.h"
+#include "t10bt.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -24,7 +25,9 @@ struct t10 {
     uint32_t tireq, tc_en, tc_ldv, tc_cmp0, tc_cmp1, tc_irq; uint64_t tc_t0;
     uint32_t ext[5];                        /* levels driven into the GPIO pins from outside, ports A..E */
     uint16_t adc[8]; uint8_t adcq[8]; int nadc;   /* channel levels (10 bit), finished conversions */
+    t10bt bt; uint32_t dll, ier, rxpos, thre; uint64_t txend;     /* UART0: divisor latch, interrupt enable, DMA write position, "transmitter empty" pending, end of transmission */
     uint32_t watch[64]; int nwatch;
+    t10_disk_fn disk; void *dud; uint32_t dsec;
     t10_trace_fn trace; void *tud;
 };
 
@@ -39,6 +42,7 @@ static uint32_t *slot(t10 *m, uint32_t pa)
     if (!m->page[k]) m->page[k] = calloc(1024, 4);
     return &m->page[k][(pa & 0xFFF) >> 2];
 }
+static uint8_t *phys(t10 *m, uint32_t pa, uint32_t n);
 uint32_t t10_reg(t10 *m, uint32_t pa) { return *slot(m, pa); }
 void t10_set_reg(t10 *m, uint32_t pa, uint32_t v) { *slot(m, pa) = v; }
 
@@ -62,7 +66,7 @@ static void vmt_build(t10 *m)
 static void irq_update(t10 *m)
 {
     uint32_t p = (m->lines | m->creq) & m->ien;
-    u5_irq(m->cpu, p != 0 && m->allmask != 0);
+    u5_irq(m->cpu, p != 0 && (m->allmask & 1));
 }
 static void irq_line(t10 *m, int n, int level)
 {
@@ -96,9 +100,17 @@ static void tm_arm(t10 *m, int i)
     m->tm[i].next = (m->tm[i].cfg & 1) && t > 0 && ref ? m->tm[i].t0 + (uint64_t)(ref * t) + 1 : UINT64_MAX;
 }
 static void tm_irq(t10 *m) { irq_line(m, 6, (m->tireq & 0x3F) != 0); }
+/* ---- UART0 with the Bluetooth chip; the player receives through GDMA channel 1 into a 4 KiB ring ---- */
+static void bt_poll(t10 *m)
+{
+    uint32_t ctl = t10_reg(m, 0xF0040124), size = t10_reg(m, 0xF0040120), dst = t10_reg(m, 0xF0040110); uint8_t *ring, b;
+    if (!(ctl & 1) || !size || t10_reg(m, 0xF0040100) != 0xF0055000 || !(ring = phys(m, dst, size))) return;
+    while (t10bt_recv(&m->bt, &b, 1, now(m))) { ring[m->rxpos] = b; m->rxpos = (m->rxpos + 1) % size; }
+}
+static void uart_irq(t10 *m) { irq_line(m, 18, m->thre && (m->ier & 2)); }
 static uint64_t next_event(t10 *m)
 {
-    uint64_t e = UINT64_MAX;
+    uint64_t e = m->txend ? m->txend : UINT64_MAX;
     for (int i = 0; i < NTIMER; i++) if (m->tm[i].next < e) e = m->tm[i].next;
     return e;
 }
@@ -114,6 +126,8 @@ static void events(t10 *m)
         }
     }
     tm_irq(m);
+    if (m->txend && m->txend <= n) { m->txend = 0; m->thre = 1; uart_irq(m); }
+    bt_poll(m);
 }
 
 /* ---- MMIO ---- */
@@ -142,7 +156,7 @@ static uint32_t rd32(t10 *m, uint32_t pa, int *modelled)
     case 0xF3001008: return m->lines | m->creq;
     case 0xF300100C: return m->sel;
     case 0xF3001014: return (m->lines | m->creq) & m->ien;
-    case 0xF3001028: return m->allmask ? (m->lines | m->creq) & m->ien : 0;
+    case 0xF3001028: return m->allmask & 1 ? (m->lines | m->creq) & m->ien : 0;
     case 0xF3001044: return m->allmask;
     case 0xF3001080: case 0xF3001088: {
         uint32_t n = irq_best(m);
@@ -168,6 +182,14 @@ static uint32_t rd32(t10 *m, uint32_t pa, int *modelled)
             memmove(m->adcq, m->adcq + 1, --m->nadc);
         }
         return v;
+    }
+    switch (pa) {
+    case 0xF0055000: return *slot(m, 0xF005500C) & 0x80 ? m->dll : 0;
+    case 0xF0055004: return *slot(m, 0xF005500C) & 0x80 ? *slot(m, pa) : m->ier;
+    case 0xF0055008: { uint32_t v = m->thre && (m->ier & 2) ? 2 : 1; if (v == 2) { m->thre = 0; uart_irq(m); } return v; }   /* IIR: reading it acknowledges */
+    case 0xF0055014: return m->txend ? 0 : 0x60;                       /* LSR: transmitter empty */
+    case 0xF0055018: return 0x10;                                     /* MSR: CTS */
+    case 0xF004011C: return *slot(m, 0xF0040110) + m->rxpos;           /* current DMA destination */
     }
     if (pa == 0xF300600C) return 8;          /* chip check: library id written to +0, every library expects 8 back */
     if (pa == 0xF3004004) return 1u | (uint32_t)m->adc[t10_reg(m, 0xF3004000) & 7] << 1;
@@ -195,6 +217,13 @@ static void wr32(t10 *m, uint32_t pa, uint32_t v)
     }
     if (pa >= 0xF30010A0 && pa < 0xF30010C0) { memcpy(m->prio + (pa - 0xF30010A0), &v, 4); return; }
     switch (pa) {
+    case 0xF0055000: if (*slot(m, 0xF005500C) & 0x80) m->dll = v; else {
+        t10bt_send(&m->bt, (uint8_t)v, now(m));
+        m->thre = 0; uart_irq(m);
+        m->txend = (m->txend ? m->txend : now(m)) + (m->dll ? m->dll : 1) * 128u;      /* 10 bits at 119.8 MHz / 16 / dll */
+        u5_request_stop(m->cpu); } break;
+    case 0xF0055004: if (!(*slot(m, 0xF005500C) & 0x80)) { if ((v & 2) && !(m->ier & 2) && !m->txend) m->thre = 1; m->ier = v; uart_irq(m); } break;
+    case 0xF0040110: case 0xF0040124: if (!(v & 1)) m->rxpos = 0; break;
     case 0xF3001000: m->ien = v; irq_update(m); break;
     case 0xF3001004: m->creq &= ~v; irq_update(m); break;
     case 0xF300100C: m->sel = v; break;
@@ -239,12 +268,13 @@ static void mmio_wr(void *ud, uint32_t pa, uint32_t v, int size, int *fail)
 }
 
 /* ---- watch points: report and carry on ---- */
+static int disk_hle(t10 *m, uint32_t pc);
 static int on_watch(u5cpu *c, uint32_t pc, void *ud)
 {
     t10 *m = ud;
     for (int i = 0; i < m->nwatch; i++)
         if (m->watch[i] == pc) { if (m->trace) m->trace(m->tud, 'H', pc, u5_get_reg(c, 0), u5_get_reg(c, 14), now(m)); break; }
-    return 0;
+    return m->disk ? disk_hle(m, pc) : 0;
 }
 void t10_watch(t10 *m, uint32_t pc)
 {
@@ -256,9 +286,65 @@ void t10_pin(t10 *m, int port, int bit, int level)
     if (level) m->ext[port] |= 1u << bit; else m->ext[port] &= ~(1u << bit);
 }
 
+/* ---- storage: NAND driver entry points of firmware V3.06 (NOTES.md 2-4) ---- */
+enum { NAND_INIT = 0x20039F10, NAND_READ = 0x20039FBC, NAND_WRITE = 0x2003A0B4, NAND_HDREAD = 0x2003A1F0, NAND_HDWRITE = 0x2003A28C,
+       NAND_IOCTL = 0x2003A324, NAND_SERIAL = 0x2003A728, NAND_DRV = 0x2042E768, HIDDEN_SECTORS = 0x2A20A };
+
+static void put(t10 *m, uint32_t a, uint32_t v, int n) { uint8_t *p = phys(m, a, n); if (p) memcpy(p, &v, n); }
+
+static void nand_mount(t10 *m)               /* the driver's record: state, total, cylinders, heads, sectors */
+{
+    put(m, NAND_DRV, 1, 2); put(m, NAND_DRV + 4, m->dsec, 4);
+    put(m, NAND_DRV + 8, m->dsec >> 14, 2); put(m, NAND_DRV + 10, 256, 2); put(m, NAND_DRV + 12, 64, 1);
+}
+static uint32_t transfer(t10 *m, int drive, int write, uint32_t lba, uint32_t n, uint32_t va)
+{
+    uint32_t end = drive == T10_USER ? m->dsec : HIDDEN_SECTORS; uint8_t *p;
+    if (lba > end || n > end - lba || n > SDRAM_SIZE / 512 || !(p = phys(m, va, n * 512))) { note(m, 'D', lba, n); return 0xFFFFFFFFu; }
+    return m->disk(m->dud, drive, write, lba, n, p) ? 0xFFFFFFFFu : 0;
+}
+static uint32_t nand_ioctl(t10 *m, uint32_t fn, uint32_t arg)
+{
+    switch (fn) {
+    case 0:  nand_mount(m); return 0;
+    case 1:  put(m, 0x2035A599, 0, 1); put(m, arg, 256, 2); put(m, arg + 2, m->dsec >> 14, 2); put(m, arg + 4, 64, 2); put(m, arg + 6, 512, 2); return 0;
+    case 2:  note(m, 'D', 0xF0000002, arg); return 0x80000011u;       /* low-level format: refused, the drive is a folder */
+    case 14: put(m, arg, 64, 2); return 0;                            /* preferred transfer size in sectors */
+    case 24: put(m, arg, HIDDEN_SECTORS, 4); return 0;
+    case 3: case 4: case 5: case 6: case 7: case 17: case 22: case 23: return 0;
+    case 15: case 16: case 20: return 1;
+    }
+    return 0x80000010u;
+}
+static int disk_hle(t10 *m, uint32_t pc)
+{
+    uint32_t a[4], r;
+    for (int i = 0; i < 4; i++) a[i] = u5_get_reg(m->cpu, i);
+    switch (pc) {
+    case NAND_INIT:    nand_mount(m); r = 0; break;
+    case NAND_READ:    r = transfer(m, T10_USER, 0, a[1], a[2], a[3]); break;
+    case NAND_WRITE:   r = transfer(m, T10_USER, 1, a[1], a[2], a[3]); break;
+    case NAND_HDREAD:  r = transfer(m, T10_HIDDEN, 0, a[0], a[1], a[2]); break;
+    case NAND_HDWRITE: r = transfer(m, T10_HIDDEN, 1, a[0], a[1], a[2]); break;
+    case NAND_IOCTL:   r = nand_ioctl(m, a[0], a[1]); break;
+    case NAND_SERIAL:  r = 0; break;          /* serial number (buf, max): length 0 = none written at the factory */
+    default: return 0;
+    }
+    u5_set_reg(m->cpu, 0, r);
+    u5_branch(m->cpu, u5_get_reg(m->cpu, 14));
+    return 1;
+}
+void t10_set_disk(t10 *m, t10_disk_fn fn, void *ud, uint32_t user_sectors)
+{
+    static const uint32_t entry[] = {NAND_INIT, NAND_READ, NAND_WRITE, NAND_HDREAD, NAND_HDWRITE, NAND_IOCTL, NAND_SERIAL};
+    if (!m->disk) for (int i = 0; i < 7; i++) u5_hle_add(m->cpu, entry[i]);
+    m->disk = fn; m->dud = ud; m->dsec = user_sectors & ~0x3FFFu;
+}
+
 void t10_adc(t10 *m, int ch, int value) { m->adc[ch & 7] = (uint16_t)(value & 0x3FF); }
 
 /* ---- life cycle ---- */
+static void bt_log(void *ud, uint32_t op, uint32_t len) { t10 *m = ud; if (m->trace) m->trace(m->tud, 'B', op, len, u5_get_reg(m->cpu, 15), now(m)); }
 t10 *t10_new(const uint8_t *rom, uint32_t size)
 {
     t10 *m = calloc(1, sizeof *m);
@@ -278,6 +364,7 @@ t10 *t10_new(const uint8_t *rom, uint32_t size)
     for (int i = 0; i < NTIMER; i++) m->tm[i].next = UINT64_MAX;
     for (int i = 0; i < 32; i++) m->prio[i] = (uint8_t)i;
     for (int i = 0; i < 8; i++) m->adc[i] = 0x3FF;
+    t10bt_init(&m->bt, T10_TPS / 1000); m->bt.log = bt_log; m->bt.ud = m;
     u5_reset(m->cpu);
     u5_branch(m->cpu, 0x20000000);
     return m;
