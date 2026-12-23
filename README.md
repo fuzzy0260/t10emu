@@ -37,6 +37,7 @@ python core\test\format_check.py
 python core\test\viewer_check.py
 python core\test\record_check.py
 python core\test\video_check.py
+python core\test\select_check.py
 python core\test\official_check.py
 ```
 
@@ -61,6 +62,12 @@ python tools\play.py
 
 `boot.py`는 펌웨어 로그를 출력하고 지정한 시각의 화면을 `screens/`에 저장합니다.
 
+### 버전과 UI 바꾸기
+
+`firmware/samsung/`에 삼성 공식 배포 zip을 넣어 두면(출처는 NOTES.md S12, S13) 창 위쪽 "버전/UI" 메뉴에서 V3.03, V3.06, V3.07(UI 10종)을 고를 수 있습니다. 고르면 기기가 껐다 켜지고, 처음 고른 것은 자동으로 설치합니다. 고른 것은 다음에 켤 때도 쓰입니다.
+
+설치한 것은 `data\ui\`에 하나당 약 90MB로 남습니다. 음악 같은 사용자 파일(`data\user\`)은 모든 UI가 함께 쓰고, 기기 설정은 UI마다 따로입니다.
+
 ## 폴더
 
 - `core/`: C 에뮬레이터 코어. `t10mach.c`가 TCC7801, `u5cpu.c`는 u5emu에서 복사한 ARM926 코어(메모리 영역 한도만 8→24)
@@ -69,7 +76,8 @@ python tools\play.py
 - `core/t10bt.c`: 블루투스 칩의 명령 응답만 흉내 내는 모델
 - `NOTES.md`: 하드웨어, 펌웨어 형식, 위험 요소, 출처
 - `tools/play.py`: 창에서 조작하기
-- `tools/skin.py`: 삼성이 배포한 UI나 다른 버전을 별도 폴더에 준비하기 (`firmware/samsung/`에 공식 zip 필요, 출처는 NOTES.md S12, S13)
+- `tools/firmware.py`: 공식 zip에서 버전과 UI를 찾아 설치하기 (창의 "버전/UI" 메뉴가 사용)
+- `tools/skin.py`: 사용자 파일까지 따로 쓰는 별도 폴더에 UI를 준비하기 (`firmware/samsung/`에 공식 zip 필요, 출처는 NOTES.md S12, S13)
 - `tools/boot.py`, `tools/screen.py`: 부팅 로그와 화면 캡처
 - `tools/t10info.py`: ROM의 CRC와 RSC 구역 검사
 - `firmware/`: 업데이트 파일을 두는 곳 (Git 제외)

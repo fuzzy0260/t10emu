@@ -2,20 +2,24 @@
 사용법: python tools/play.py [-d data] [-x 2] [-r T10.ROM]
 
 방향키 = 상하좌우, Enter = 확인, Backspace = 뒤로, M = 메뉴(재생 화면에서 DNSe 등). 화면 아래 터치 패드를 마우스로 누르거나 끌어도 된다.
+위쪽 "버전/UI" 메뉴에서 삼성이 배포한 버전과 UI를 골라 바꾼다(firmware/samsung/에 공식 zip 필요). 고른 것은 다음에도 쓴다.
 기기가 음성 녹음을 하는 동안에만 PC의 기본 마이크를 연다(-M이면 쓰지 않고 무음으로 녹음).
 소리는 sounddevice가 설치되어 있으면 나온다(-m이면 끔). 창을 닫으면 기기에서 바뀐 내용을 사용자 폴더에 반영한다."""
 import argparse
 import collections
 import os
 import sys
+import threading
 import time
 import tkinter as tk
+from tkinter import messagebox
 
 import numpy as np
 from PIL import Image, ImageTk
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path[:0] = [os.path.join(ROOT, "core"), os.path.join(ROOT, "tools")]
+import firmware
 from screen import compose
 from t10c import L, ROM, T10, TPS
 from t10store import Storage
@@ -135,7 +139,7 @@ class Mic:
 
 
 class App:
-    def __init__(self, data, scale, sound=None, rom=ROM, mic=None):
+    def __init__(self, data, scale, sound=None, rom=ROM, mic=None, remember=False):
         self.sound = sound
         self.mic = mic
         self.root = tk.Tk()
@@ -159,9 +163,98 @@ class App:
         self.root.bind("<KeyRelease>", self.key_up)
         self.root.protocol("WM_DELETE_WINDOW", self.close)
         self.held = 0
-        self.store = Storage(data)
-        self.m = T10(rom)
+        self.timer = None
+        self.data, self.rom = data, rom
+        self.memo = os.path.join(data, "selected.txt")
+        self.name = ""                        # 고른 버전/UI. 빈 문자열은 data/hidden.img에 직접 설치한 것
+        self.busy = False                     # 설치 중
+        self.m = None
+        self.names = firmware.names()
+        self.choice = tk.StringVar()
+        self.menu()
+        if remember and os.path.exists(self.memo):
+            saved = open(self.memo, encoding="utf-8").read().strip()
+            if firmware.installed(data, saved):
+                self.name = saved
+        self.power_on()
+
+    def menu(self):
+        bar = tk.Menu(self.root, tearoff=False)
+        top = tk.Menu(bar, tearoff=False)
+        bar.add_cascade(label="버전/UI", menu=top)
+        top.add_radiobutton(label=f"직접 설치한 것 ({os.path.basename(self.rom)})", variable=self.choice, value="", command=self.picked)
+        top.add_separator()
+        sub = {}
+        for n in sorted(self.names, reverse=True):
+            version, ui = firmware.split(n)
+            if ui and version not in sub:
+                sub[version] = tk.Menu(top, tearoff=False)
+                top.add_cascade(label=version, menu=sub[version])
+            if ui:
+                sub[version].insert_radiobutton(0, label=ui, variable=self.choice, value=n, command=self.picked)
+            else:
+                top.add_radiobutton(label=version, variable=self.choice, value=n, command=self.picked)
+        if not self.names:
+            top.add_command(label="firmware/samsung/에 공식 zip이 없습니다", state="disabled")
+        self.root.config(menu=bar)
+
+    def label(self):
+        return "YP-T10" + (" - " + " ".join(firmware.split(self.name)).strip() if self.name else "")
+
+    def picked(self):
+        self.choose(self.choice.get())
+
+    def choose(self, name):
+        """기기를 끄고 고른 버전/UI로 다시 켠다. 처음 고른 것은 먼저 설치한다."""
+        self.choice.set(self.name)            # 실제로 바뀔 때까지는 지금 것을 표시한다
+        if self.busy or name == self.name:
+            return
+        if self.power_off() < 0:
+            messagebox.showwarning("YP-T10", "기기에서 바뀐 내용을 사용자 폴더에 반영하지 못해 UI를 바꾸지 않았습니다.")
+            self.power_on()
+            self.tick()
+            return
+        if not name or firmware.installed(self.data, name):
+            self.switch(name)
+            return
+        self.busy = True
+        self.root.title("YP-T10 - 설치 중: " + " ".join(firmware.split(name)))
+        error = []
+
+        def work():
+            try:
+                firmware.install(self.data, name)
+            except Exception as e:
+                error.append(e)
+
+        job = threading.Thread(target=work)
+        job.start()
+
+        def wait():
+            if job.is_alive():
+                self.root.after(50, wait)
+                return
+            self.busy = False
+            if error:
+                messagebox.showerror("YP-T10", f"설치하지 못했습니다: {error[0]}")
+            self.switch(self.name if error else name)
+        wait()
+
+    def switch(self, name):
+        self.name = name
+        with open(self.memo, "w", encoding="utf-8") as f:
+            f.write(name)
+        self.power_on()
+        self.tick()
+
+    def power_on(self):
+        self.choice.set(self.name)
+        self.root.title(self.label())
+        where = firmware.place(self.data, self.name) if self.name else None
+        self.store = Storage(self.data, hidden=where and os.path.join(where, "hidden.img"))
+        self.m = T10(os.path.join(where, "rom") if where else self.rom)
         self.m.attach(self.store)
+        self.held = self.finger = 0
         t = time.time()
         L.t10_set_clock(self.m.m, int(t) + time.localtime(t).tm_gmtoff)
         for port, bit in ((1, 28), (1, 27), (0, 20)):
@@ -171,7 +264,22 @@ class App:
         self.done = 0.0                       # 실행한 에뮬레이션 시간(초)
         self.stopped = None
 
+    def power_off(self):
+        """기기를 끄고, 사용자 폴더에 반영한 변경 개수를 돌려준다(음수면 실패)."""
+        self.stopped = "off"
+        if self.timer:
+            self.root.after_cancel(self.timer)
+            self.timer = None
+        if self.mic:
+            self.mic.close()
+        n = self.store.close()
+        L.t10_free(self.m.m)
+        self.m = None
+        return n
+
     def touch(self, bit, down):
+        if not self.m:
+            return
         self.held = self.held | bit if down else self.held & ~bit
         L.t10_touch(self.m.m, self.held)
 
@@ -180,7 +288,7 @@ class App:
         self.point(self.pad.get(self.root.winfo_containing(e.x_root, e.y_root), 0))
 
     def point(self, bit):
-        if bit != self.finger:
+        if self.m and bit != self.finger:
             old, self.finger = self.finger, bit
             self.held = self.held & ~old | bit
             L.t10_touch(self.m.m, self.held)
@@ -211,7 +319,7 @@ class App:
             self.done += STEP / 2
             if why != "count":
                 self.stopped = why
-                self.root.title(f"YP-T10 - 멈춤: {why}")
+                self.root.title(f"{self.label()} - 멈춤: {why}")
                 print(why, self.m.state())
                 break
         if self.sound:                        # 소리 장치의 속도에 천천히 맞춘다
@@ -224,15 +332,14 @@ class App:
             self.photo = ImageTk.PhotoImage(im.resize((im.width * self.scale, im.height * self.scale), Image.NEAREST))
             self.view.config(image=self.photo)
         wait = STEP - (time.perf_counter() - t0)
-        self.root.after(max(1, int(wait * 1000)), self.tick)
+        self.timer = self.root.after(max(1, int(wait * 1000)), self.tick)
 
     def close(self):
-        self.stopped = "closed"
+        if self.busy:                         # 설치는 몇 초면 끝난다
+            return
+        n = self.power_off()
         if self.sound:
             self.sound.close()
-        if self.mic:
-            self.mic.close()
-        n = self.store.close()
         print("사용자 폴더에 반영한 변경:", n if n >= 0 else f"실패 ({n}). 다음에 켤 때 다시 시도하려면 data 폴더를 그대로 두세요")
         self.root.destroy()
 
@@ -242,7 +349,7 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("-d", default=os.path.join(ROOT, "data"))
     ap.add_argument("-x", type=int, default=2)
-    ap.add_argument("-r", default=ROM, help="펌웨어 (T10.ROM 또는 T10J.ROM)")
+    ap.add_argument("-r", help="펌웨어 (T10.ROM 또는 T10J.ROM). 지정하면 전에 고른 버전/UI 대신 이것으로 켠다")
     ap.add_argument("-m", action="store_true", help="소리 끄기")
     ap.add_argument("-M", action="store_true", help="마이크 쓰지 않기")
     a = ap.parse_args()
@@ -254,6 +361,6 @@ if __name__ == "__main__":
             snd = None if a.m else Sound(sounddevice)
         except (ImportError, OSError) as e:
             print("소리 없이 켭니다:", e)
-    app = App(a.d, a.x, snd, a.r, mic)
+    app = App(a.d, a.x, snd, a.r or ROM, mic, remember=not a.r)
     app.tick()
     app.root.mainloop()
