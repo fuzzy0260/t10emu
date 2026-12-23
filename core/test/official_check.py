@@ -81,6 +81,8 @@ def one(name, rom, rsc, games, shots):
         L.t10_pin(m.m, 1, 28, 0)
         run(m, 7.3)
         ims.append(compose(m))
+        if L.t10_lights(m.m) != 0xFE:
+            bad.append(f"버튼 불이 켜지지 않음 {L.t10_lights(m.m):#x}")
         if len(np.unique(np.array(ims[-1]).reshape(-1, 3), axis=0)) < 60:             # LaFleur2는 단색 배경이라 129색
             bad.append("메인 메뉴 그림이 없음")
         if games:

@@ -50,6 +50,9 @@ def main():
         def shot(name):
             got[name] = np.array(play.compose(app.m)).astype(int)[40:150]          # 시각과 움직이는 그림을 뺀 배경
 
+        def lit():                             # 창에 실제로 보이는 불
+            return sum(b for k, b in play.PADS.items() if app.face.canvas.itemcget(app.face.items["light_" + k], "state") != "hidden")
+
         def script():
             """yield 한 만큼 기다린다(초)"""
             def click(bit):
@@ -57,13 +60,17 @@ def main():
                 yield 0.15
                 mouse("<ButtonRelease-1>", bit)
                 yield 1.5
+            got["boot"] = lit()
             yield 8.3
+            got["on"] = lit()
             shot("music")
             yield from click(play.RIGHT)
             shot("video")
             yield from click(play.LEFT)
             mouse("<ButtonPress-1>", play.UP)
             seen = [app.held]
+            yield 0.15
+            got["press"] = lit()
             for b in (play.OK, play.RIGHT):
                 yield 0.05
                 mouse("<B1-Motion>", b)
@@ -84,7 +91,7 @@ def main():
                 yield 0.1
                 if not app.m:
                     break
-            got["off"] = app.m is None, app.root.title(), app.face.canvas.itemcget(app.face.screen, "state")
+            got["off"] = app.m is None, app.root.title(), app.face.canvas.itemcget(app.face.screen, "state"), lit()
             mouse("<ButtonRelease-1>", play.POWER)
             yield 0.3
             mouse("<ButtonPress-1>", play.POWER)
@@ -108,10 +115,11 @@ def main():
         if "again" in got:
             far = lambda a, b: abs(got[a] - got[b]).mean()
             check("그림의 오른쪽 버튼으로 이동", far("music", "video") > 20, f"{far('music', 'video'):.0f}")
+            check("버튼 불이 신호대로 보임", (got["boot"], got["on"], got["press"]) == (0, 0xFE, 0xFE & ~play.UP), " ".join(hex(got[k]) for k in ("boot", "on", "press")))
             check("끌면 버튼을 옮겨 감", got["slide"] == [play.UP, play.OK, play.RIGHT, 0], str(got["slide"]))
             check("홀드 중에는 터치가 안 먹음", far("before", "held") < 15, f"{far('before', 'held'):.0f}")
             check("홀드를 풀면 다시 먹음", far("held", "free") > 20, f"{far('held', 'free'):.0f}")
-            check("전원을 길게 눌러 끔", got["off"][0] and "꺼짐" in got["off"][1] and got["off"][2] == "hidden", str(got["off"]))
+            check("전원을 길게 눌러 끔", got["off"][0] and "꺼짐" in got["off"][1] and got["off"][2:] == ("hidden", 0), str(got["off"]))
             check("다시 켜면 메뉴가 나옴", far("music", "again") < 15, f"{far('music', 'again'):.0f}")
             check("실시간으로 돎", lag[0] > -0.15, f"밀린 시간 {-lag[0]:.3f}초")
     finally:

@@ -36,6 +36,7 @@ U5API void     t10_mic(t10 *m, const int16_t *src, uint32_t frames);
 enum { T10_MUTE = -1000 };
 U5API int      t10_volume(const t10 *m, int channel);       /* the codec's gain in dB, not applied to the samples above; T10_MUTE = silent */
 U5API void     t10_touch(t10 *m, uint32_t buttons);
+U5API uint32_t t10_lights(t10 *m);        /* the buttons whose light is on, same bits. The firmware puts out the light of a button being touched. */
 U5API void     t10_set_clock(t10 *m, int64_t local_seconds);   /* real-time clock, seconds since 1970 in local time; the firmware takes 2005..2030 */
 U5API int64_t  t10_clock(const t10 *m);
 U5API void     t10_adc(t10 *m, int ch, int value);         /* ADC input level, 0..1023; channel 0 = battery */

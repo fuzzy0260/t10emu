@@ -143,7 +143,7 @@ class Mic:
 
 
 class Face:
-    """design/assets의 조각으로 그린 기기. 화면, 눌린 버튼, 스위치만 바뀐다."""
+    """design/assets의 조각으로 그린 기기. 화면, 버튼 불빛, 스위치만 바뀐다."""
     def __init__(self, root, scale):
         with open(os.path.join(ASSETS, "layout.json")) as f:
             self.scales = json.load(f)["scales"]
@@ -159,28 +159,36 @@ class Face:
         for name in ("shadow", "body", "switch", "switch_hold", "switch_power"):
             self.add(name)
         self.screen = self.canvas.create_image(self.info["screen"]["x"], self.info["screen"]["y"], anchor="nw")
-        for name in ["keys"] + ["key_" + k for k in PADS] + ["glare"]:
-            self.add(name)
+        at = self.info["layers"]["keys.png"]
+        with Image.open(self.path("keys")) as im:
+            keys = np.array(im.convert("RGBA"))
+        area = np.array(self.map)[at["y"]:at["y"] + at["h"], at["x"]:at["x"] + at["w"]]
+        for k, bit in PADS.items():           # 불은 버튼마다 따로 켜지므로 버튼 지도대로 나눈다
+            one = keys.copy()
+            one[area != bit] = 0
+            self.put("light_" + k, Image.fromarray(one), at)
+        self.add("glare")
 
     def path(self, name):
         return os.path.join(ASSETS, self.size, name + ".png")
 
     def add(self, name):
         with Image.open(self.path(name)) as im:
-            self.photos[name] = ImageTk.PhotoImage(im)
-        at = self.info["layers"][name + ".png"]
+            self.put(name, im, self.info["layers"][name + ".png"])
+
+    def put(self, name, im, at):
+        self.photos[name] = ImageTk.PhotoImage(im)
         self.items[name] = self.canvas.create_image(at["x"], at["y"], anchor="nw", image=self.photos[name])
 
     def show(self, name, on):
         self.canvas.itemconfig(self.items[name], state="normal" if on else "hidden")
 
-    def state(self, held, switch, lit):
-        """held: 눌린 버튼 비트, switch: "switch", "switch_hold", "switch_power", lit: 켜져 있음"""
+    def state(self, lights, switch, lit):
+        """lights: 불이 켜진 버튼 비트, switch: "switch", "switch_hold", "switch_power", lit: 켜져 있음"""
         for k, bit in PADS.items():
-            self.show("key_" + k, lit and held & bit)
+            self.show("light_" + k, lights & bit)
         for s in ("switch", "switch_hold", "switch_power"):
             self.show(s, s == switch)
-        self.show("keys", lit)
         self.canvas.itemconfig(self.screen, state="normal" if lit else "hidden")
 
     def draw(self, im):
@@ -331,7 +339,8 @@ class App:
         return n
 
     def look(self):
-        self.face.state(self.held, "switch_power" if self.pushing else "switch_hold" if self.locked else "switch", self.m is not None)
+        self.lights = L.t10_lights(self.m.m) if self.m else 0          # 펌웨어가 터치 칩에 켜라고 한 불
+        self.face.state(self.lights, "switch_power" if self.pushing else "switch_hold" if self.locked else "switch", self.m is not None)
 
     def touch(self, bit, down):
         """버튼이나 스위치 하나를 누르거나 뗀다."""
@@ -412,6 +421,8 @@ class App:
             self.root.title(self.label() + (" - 꺼짐" if n >= 0 else f" - 꺼짐 (사용자 폴더에 반영 실패 {n})"))
             self.look()
             return
+        if L.t10_lights(self.m.m) != self.lights:
+            self.look()
         im = compose(self.m)
         if im:
             self.face.draw(im)

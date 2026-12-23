@@ -73,6 +73,20 @@ def main():
         check("뒤로: 설정 메뉴로 돌아옴", rows(settings, back, title) < rows(music, back, title) / 2)
         again = press(RIGHT)
         check("오른쪽: 음악으로 돌아옴", rows(music, again, title) < rows(settings, again, title) / 2)
+        check("켜져 있으면 버튼 불이 모두 켜짐", L.t10_lights(m.m) == 0xFE, hex(L.t10_lights(m.m)))
+        wrong = []
+        for bit in (LEFT, BACK, UP, OK, 0x20, RIGHT, DOWN):
+            L.t10_touch(m.m, bit)
+            run(0.1)
+            if L.t10_lights(m.m) != 0xFE & ~bit:
+                wrong.append((hex(bit), hex(L.t10_lights(m.m))))
+            L.t10_touch(m.m, 0)
+            run(0.6)
+        check("누르고 있는 버튼의 불만 꺼짐", not wrong, str(wrong))
+        run(10)
+        dark = L.t10_lights(m.m)
+        press(BACK)
+        check("가만히 두면 꺼지고 만지면 다시 켜짐", dark == 0 and L.t10_lights(m.m) == 0xFE, f"{dark:#x} {L.t10_lights(m.m):#x}")
         check("시계가 흐름", L.t10_clock(m.m) >= CLOCK + 17)
         check("오류 없이 실행", all(w == "count" for w in why), str(set(why)))
         store.close()

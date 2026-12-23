@@ -158,7 +158,11 @@ static int tp_byte(t10 *m, uint8_t v)        /* received one; 1 = acknowledge */
     if (n == 1) m->tp.ptr = (uint16_t)(v << 8);
     else if (n == 2) m->tp.ptr |= v;
     else if (n & 1) m->tp.reg[m->tp.ptr & 1023] = (uint16_t)(v << 8);
-    else { m->tp.reg[m->tp.ptr & 1023] |= v; m->tp.ptr++; }
+    else {
+        m->tp.reg[m->tp.ptr & 1023] |= v;
+        if (m->trace) m->trace(m->tud, 'T', m->tp.ptr, m->tp.reg[m->tp.ptr & 1023], u5_get_reg(m->cpu, 14), now(m));
+        m->tp.ptr++;
+    }
     return 1;
 }
 static void tp_pins(t10 *m)                  /* after every change of the port's data or direction */
@@ -191,6 +195,13 @@ static void tp_pins(t10 *m)                  /* after every change of the port's
             break;
         }
     }
+}
+uint32_t t10_lights(t10 *m)                 /* register 0x0E: outputs in the high byte, levels in the low byte; one LED per button */
+{
+    static const uint8_t button[7] = { 0x04, 0x02, 0x08, 0x10, 0x20, 0x40, 0x80 };          /* as in the firmware's tables at 0x2035A2B5 and 0x2035A2BC */
+    uint32_t v = m->tp.reg[0x0E] & m->tp.reg[0x0E] >> 8 & m->tp.reg[0x22], on = 0;
+    for (int i = 0; i < 7; i++) if (v >> i & 1) on |= button[i];
+    return on;
 }
 void t10_touch(t10 *m, uint32_t buttons)
 {
