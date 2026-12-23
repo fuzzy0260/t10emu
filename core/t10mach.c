@@ -420,9 +420,9 @@ static void wm_pins(t10 *m)
 
 static int is_io(uint32_t pa) { return pa >= 0xF0000000u || (pa >= 0x80000000u && pa < 0x80100000u) || (pa >= 0xB0000000u && pa < 0xB0010000u); }
 
-/* Below 0x10000000 nothing faults: the firmware frees constant strings and follows null pointers there (NOTES.md 2-7).
+/* Below 0x10000000 and around the boot ROM nothing faults: the firmware frees constant strings and follows null pointers there (NOTES.md 2-7).
    What the chip really returns is unknown; 0 here, traced as 'N'. */
-static int is_low(uint32_t pa) { return pa < 0x10000000u; }
+static int is_low(uint32_t pa) { return pa < 0x10000000u || pa >> 28 == 0xE; }
 
 static uint32_t mmio_rd(void *ud, uint32_t pa, int size, int *fail)
 {

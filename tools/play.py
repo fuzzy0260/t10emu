@@ -1,7 +1,7 @@
 """T10을 창에서 켠다. 처음이면 data/user/에 T10.RSC를 넣고 한 번 켜서 설치한다(README 참고).
 사용법: python tools/play.py [-d data] [-x 2]
 
-방향키 = 상하좌우, Enter = 확인, Backspace = 뒤로, M = 메뉴(추정). 화면 아래 버튼을 마우스로 눌러도 된다.
+방향키 = 상하좌우, Enter = 확인, Backspace = 뒤로, M = 메뉴(재생 화면에서 DNSe 등). 화면 아래 버튼을 마우스로 눌러도 된다.
 소리는 sounddevice가 설치되어 있으면 나온다(-m이면 끔). 창을 닫으면 기기에서 바뀐 내용을 사용자 폴더에 반영한다."""
 import argparse
 import collections

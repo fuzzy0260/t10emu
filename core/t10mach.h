@@ -24,7 +24,7 @@ U5API uint32_t t10_reg(t10 *m, uint32_t pa);               /* last value of a re
 U5API void     t10_set_reg(t10 *m, uint32_t pa, uint32_t v);
 U5API void     t10_watch(t10 *m, uint32_t pc);             /* trace 'H' (val = r0) each time pc is reached */
 U5API void     t10_pin(t10 *m, int port, int bit, int level);  /* outside level of a GPIO pin; port 0 = A */
-/* touch pad: the buttons being touched. MENU is a guess: no reaction in the main menu or the settings. */
+/* touch pad: the buttons being touched. MENU opens the options of the music player. */
 enum { T10_LEFT = 0x02, T10_BACK = 0x04, T10_UP = 0x08, T10_OK = 0x10, T10_MENU = 0x20, T10_RIGHT = 0x40, T10_DOWN = 0x80 };
 /* samples sent to the codec since the last call, interleaved 16-bit stereo; returns the number of frames (dst may be NULL to drop them) */
 U5API uint32_t t10_audio(t10 *m, int16_t *dst, uint32_t frames);
