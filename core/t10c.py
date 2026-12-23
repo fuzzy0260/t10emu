@@ -16,7 +16,7 @@ for name, res, args in (
     ("t10_new", P, [C.c_char_p, U]), ("t10_free", None, [P]), ("t10_cpu", P, [P]), ("t10_set_trace", None, [P, TRACE, P]),
     ("t10_run", I, [P, Q]), ("t10_ticks", Q, [P]), ("t10_read", I, [P, U, P, U]), ("t10_write", I, [P, U, C.c_char_p, U]),
     ("t10_reg", U, [P, U]), ("t10_set_reg", None, [P, U, U]), ("t10_irq_count", U, [P, I]),
-    ("t10_set_disk", None, [P, DISK, P, U]), ("t10_touch", None, [P, U]), ("t10_set_clock", None, [P, C.c_int64]), ("t10_clock", C.c_int64, [P]), ("t10_watch", None, [P, U]), ("t10_adc", None, [P, I, I]), ("t10_pin", None, [P, I, I, I]),
+    ("t10_set_disk", None, [P, DISK, P, U]), ("t10_touch", None, [P, U]), ("t10_audio", U, [P, P, U]), ("t10_audio_hz", U, [P]), ("t10_volume", I, [P, I]), ("t10_set_clock", None, [P, C.c_int64]), ("t10_clock", C.c_int64, [P]), ("t10_watch", None, [P, U]), ("t10_adc", None, [P, I, I]), ("t10_pin", None, [P, I, I, I]),
     ("u5_get_reg", U, [P, I]), ("u5_set_reg", None, [P, I, U]), ("u5_get_cpsr", U, [P]), ("u5_get_spsr", U, [P]),
     ("u5_bus_addr", U, [P]), ("u5_exc_count", U, [P, I]), ("u5_set_stop_pc", None, [P, U]), ("u5_get_cp15", U, [P, I, I, I]),
     ("u5_run", I, [P, Q]), ("u5_branch", None, [P, U]),

@@ -7,7 +7,7 @@ Samsung YP-T10 MP3 플레이어(Telechips **TCC7801**, 320×240 LCD)를 소프�
 
 ## 현재 상태 (2026-12-23)
 
-**메인 메뉴와 설정 화면을 창에서 조작할 수 있습니다.** V3.06 펌웨어가 PC 폴더를 드라이브로 읽고, `T10.RSC`를 스스로 설치합니다. 소리는 아직 나오지 않으며, 음악 재생은 시험하지 않았습니다.
+**창에서 메뉴를 조작하고 MP3를 소리로 들을 수 있습니다.** V3.06 펌웨어가 PC 폴더를 드라이브로 읽고, `T10.RSC`를 스스로 설치합니다. MP3 외의 음악 형식은 시험하지 않았습니다.
 
 | 단계 | 상태 |
 |---|---|
@@ -17,18 +17,19 @@ Samsung YP-T10 MP3 플레이어(Telechips **TCC7801**, 320×240 LCD)를 소프�
 | 3. 첫 화면 | 완료: 부팅 그림과 애니메이션 |
 | 4. 버튼과 터치 입력 | 완료: 터치 버튼 6개 확인. 메뉴 버튼은 추정 |
 | 5. 저장장치 | 완료: 사용자 드라이브는 PC 폴더, 리소스는 `hidden.img` |
-| 6. 음악 재생 | 시작 전 |
+| 6. 음악 재생 | MP3 완료(소리, 음량, 일시정지, 다음 곡) |
 | 7. 동영상 | 6단계 뒤에 진행 여부 판단 |
 
 ## 실행
 
-Visual Studio(C++)와 Python(numpy, pillow)이 필요합니다. `firmware/`에 `T10.ROM`을 넣습니다.
+Visual Studio(C++)와 Python(numpy, pillow, 소리는 sounddevice)이 필요합니다. `firmware/`에 `T10.ROM`을 넣습니다.
 
 ```
 core\build.bat
 python core\test\boot_check.py
 python core\test\storage_check.py
 python core\test\touch_check.py
+python core\test\play_check.py
 ```
 
 처음 한 번은 `data\user\`에 `T10.RSC`를 복사하고 켭니다. 펌웨어가 설치를 마치면 파일을 지웁니다(`data\trash`로 이동). 그다음 다시 켭니다.
@@ -38,7 +39,7 @@ python tools\boot.py -t 5 -q -d data -s 4.9
 python tools\boot.py -t 3 -q -d data -s 2.9
 ```
 
-`touch_check.py`는 설치가 끝난 뒤에 돌립니다. 설치가 끝나면 창으로 켭니다.
+`touch_check.py`와 `play_check.py`는 설치가 끝난 뒤에 돌립니다. 설치가 끝나면 창으로 켭니다.
 
 ```
 python tools\play.py

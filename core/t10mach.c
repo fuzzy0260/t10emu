@@ -30,6 +30,8 @@ struct t10 {
     int64_t clock; uint32_t rtcset[7]; int rtcdirty;      /* seconds at tick 0; values being set */
     int idle;                               /* the scheduler found nothing to run */
     uint32_t dmapos; uint64_t dmanext;      /* GDMA channel 0 -> I2S: read position in the buffer, end of the current block */
+    struct { uint8_t scl, sda, on, shift, byte[3]; int bit, n; uint8_t reg[256]; } wm;      /* codec on the I2C bus of port A */
+    int16_t *pcm; uint32_t pcmw, pcmr;      /* samples sent to the codec: ring of PCM_FRAMES stereo frames, counters */
     uint32_t watch[64]; int nwatch;
     t10_disk_fn disk; void *dud; uint32_t dsec;
     t10_trace_fn trace; void *tud;
@@ -201,7 +203,28 @@ static void bt_poll(t10 *m)
     while (t10bt_recv(&m->bt, &b, 1, now(m))) { ring[m->rxpos] = b; m->rxpos = (m->rxpos + 1) % size; }
 }
 /* ---- GDMA channel 0 feeding the I2S port: one interrupt per block, the source wraps around its buffer ---- */
-#define AUDIO_HZ 44100u                      /* assumed; the DAI clock setting is not decoded yet */
+#define PCM_FRAMES 65536u
+static void pcm_put(t10 *m, uint32_t n)       /* the block just played */
+{
+    int16_t *src = (int16_t *)phys(m, *slot(m, 0xF0040000) + m->dmapos, n);
+    if (!src) return;
+    for (uint32_t i = 0; i < n / 4; i++, m->pcmw++) memcpy(m->pcm + (m->pcmw % PCM_FRAMES) * 2, src + i * 2, 4);
+    if (m->pcmw - m->pcmr > PCM_FRAMES) m->pcmr = m->pcmw - PCM_FRAMES;       /* nobody listens: drop the oldest */
+}
+uint32_t t10_audio(t10 *m, int16_t *dst, uint32_t frames)
+{
+    uint32_t n = m->pcmw - m->pcmr; if (n > frames) n = frames;
+    for (uint32_t i = 0; i < n; i++, m->pcmr++) if (dst) memcpy(dst + i * 2, m->pcm + (m->pcmr % PCM_FRAMES) * 2, 4);
+    return n;
+}
+/* PCK_DAI 0xF3000054: PLL0 * (65536 - K) / 65536 is the codec's master clock, 256 times the sample rate */
+uint32_t t10_audio_hz(t10 *m)
+{
+    uint32_t c = *slot(m, 0xF3000054), p = *slot(m, 0xF3000004), k = 65536 - (c & 0xFFFF); double hz;
+    if ((c >> 24 & 0x17) != 0x10) return 44100;      /* stopped, or from a source not seen yet */
+    hz = 12e6 * ((p >> 8 & 0xFF) + 8) / ((p & 0x3F) + 2) * k / 65536 / 256;
+    return hz >= 7000 && hz <= 100000 ? (uint32_t)(hz + 0.5) : 44100;
+}
 static uint32_t dma_block(t10 *m)            /* bytes per block */
 {
     uint32_t c = *slot(m, 0xF0040024);
@@ -211,11 +234,12 @@ static void dma_irq(t10 *m) { irq_line(m, 23, (*slot(m, 0xF0040024) & 0xC) == 0x
 static void dma_arm(t10 *m, uint64_t from)
 {
     uint32_t n = dma_block(m);
-    m->dmanext = (*slot(m, 0xF0040024) & 1) && n && *slot(m, 0xF0040010) == 0xF0059020 ? from + (uint64_t)(n / 4) * T10_TPS / AUDIO_HZ : 0;
+    m->dmanext = (*slot(m, 0xF0040024) & 1) && n && *slot(m, 0xF0040010) == 0xF0059020 ? from + (uint64_t)(n / 4) * T10_TPS / t10_audio_hz(m) : 0;
 }
 static void dma_done(t10 *m)
 {
     uint32_t *c = slot(m, 0xF0040024), wrap = (~(*slot(m, 0xF0040004) >> 8 | 0xFF000000u) + 1) << 4;      /* source mask in units of 16 bytes: buffer size */
+    pcm_put(m, dma_block(m));
     m->dmapos += dma_block(m); if (wrap && m->dmapos >= wrap) m->dmapos = 0;
     *c |= 8; if (!(*c & 2)) *c &= ~1u;       /* bit 3: finished, bit 1: go on */
     dma_irq(m); dma_arm(m, m->dmanext);
@@ -319,6 +343,7 @@ static uint32_t rd32(t10 *m, uint32_t pa, int *modelled)
     return *slot(m, pa);
 }
 
+static void wm_pins(t10 *m);
 static void wr32(t10 *m, uint32_t pa, uint32_t v)
 {
     if (pa == 0xF0040024) {                  /* writing bit 3 clears it */
@@ -369,14 +394,41 @@ static void wr32(t10 *m, uint32_t pa, uint32_t v)
         if (k == 0x8) *d |= v; else if (k == 0xC) *d &= ~v; else if (k == 0x10) *d ^= v;
     }
     if ((pa & ~0x1Fu) == 0xF005A060) tp_pins(m);
+    if ((pa & ~0x1Fu) == 0xF005A020) wm_pins(m);
+}
+
+/* ---- codec: write-only I2C slave on port A (SCL bit 0, SDA bit 1), address 0x34, register and value one byte each ---- */
+int t10_volume(const t10 *m, int ch)         /* headphone gain in dB; T10_MUTE = silent. Layout as in Wolfson's WM898x [guess] */
+{
+    uint8_t v = m->wm.reg[ch ? 0x6F : 0x6D];
+    return (v & 0x40) || !(v & 0x3F) || (m->wm.reg[0x14] & 0x40) ? T10_MUTE : (v & 0x3F) - 57;
+}
+static void wm_pins(t10 *m)
+{
+    uint32_t dat = *slot(m, 0xF005A020), dir = *slot(m, 0xF005A024), lv = dat | ~dir;
+    uint8_t scl = lv & 1, sda = lv >> 1 & 1, oscl = m->wm.scl, osda = m->wm.sda;
+    m->wm.scl = scl; m->wm.sda = sda;
+    if (scl && oscl && sda != osda) { m->wm.on = !sda; m->wm.bit = m->wm.n = 0; return; }
+    if (!scl || oscl || !m->wm.on) return;
+    if (m->wm.bit < 8) { m->wm.shift = (uint8_t)(m->wm.shift << 1 | sda); m->wm.bit++; return; }
+    m->wm.bit = 0;                           /* ninth clock: the byte is complete */
+    if (m->wm.n < 3) m->wm.byte[m->wm.n] = m->wm.shift;
+    if (++m->wm.n != 3 || m->wm.byte[0] != 0x34) return;
+    m->wm.reg[m->wm.byte[1]] = m->wm.byte[2];
+    if (m->trace) m->trace(m->tud, 'I', m->wm.byte[1], m->wm.byte[2], u5_get_reg(m->cpu, 15), now(m));
 }
 
 static int is_io(uint32_t pa) { return pa >= 0xF0000000u || (pa >= 0x80000000u && pa < 0x80100000u) || (pa >= 0xB0000000u && pa < 0xB0010000u); }
+
+/* Below 0x10000000 nothing faults: the firmware frees constant strings and follows null pointers there (NOTES.md 2-7).
+   What the chip really returns is unknown; 0 here, traced as 'N'. */
+static int is_low(uint32_t pa) { return pa < 0x10000000u; }
 
 static uint32_t mmio_rd(void *ud, uint32_t pa, int size, int *fail)
 {
     t10 *m = ud; uint32_t v; int known;
     if (pa >= 0xF7000000 && pa < 0xF700C000) { v = 0; memcpy(&v, m->vmt + (pa - 0xF7000000), size); return v; }
+    if (is_low(pa)) { note(m, 'N', pa, 0); return 0; }
     if (!is_io(pa)) { note(m, 'X', pa, 0); *fail = 1; return 0; }
     v = rd32(m, pa & ~3u, &known);
     if (!known) note(m, 'R', pa, v);
@@ -387,6 +439,7 @@ static void mmio_wr(void *ud, uint32_t pa, uint32_t v, int size, int *fail)
 {
     t10 *m = ud;
     if (pa >= 0xF7000000 && pa < 0xF700C000) { memcpy(m->vmt + (pa - 0xF7000000), &v, size); if (pa < 0xF7000020) vmt_build(m); return; }
+    if (is_low(pa)) { note(m, 'N', pa, v); return; }
     if (!is_io(pa)) { note(m, 'X', pa, v); *fail = 1; return; }
     note(m, 'W', pa, v);
     if (size < 4) {
@@ -485,7 +538,7 @@ t10 *t10_new(const uint8_t *rom, uint32_t size)
 {
     t10 *m = calloc(1, sizeof *m);
     if (!m || size > SDRAM_SIZE) { free(m); return NULL; }
-    m->sdram = calloc(1, SDRAM_SIZE); m->seen = calloc(1, 0x100000); m->cpu = u5_new();
+    m->sdram = calloc(1, SDRAM_SIZE); m->seen = calloc(1, 0x100000); m->pcm = calloc(PCM_FRAMES, 4); m->cpu = u5_new();
     memcpy(m->sdram, rom, size);
     u5_set_mmio(m->cpu, mmio_rd, mmio_wr, m);
     u5_set_hle(m->cpu, on_watch, m);
@@ -513,7 +566,7 @@ void t10_free(t10 *m)
 {
     if (!m) return;
     for (int i = 0; i < (int)(sizeof m->page / sizeof *m->page); i++) free(m->page[i]);
-    u5_free(m->cpu); free(m->sdram); free(m->seen); free(m);
+    u5_free(m->cpu); free(m->sdram); free(m->seen); free(m->pcm); free(m);
 }
 u5cpu *t10_cpu(t10 *m) { return m->cpu; }
 void t10_set_trace(t10 *m, t10_trace_fn fn, void *ud) { m->trace = fn; m->tud = ud; }

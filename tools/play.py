@@ -2,13 +2,15 @@
 사용법: python tools/play.py [-d data] [-x 2]
 
 방향키 = 상하좌우, Enter = 확인, Backspace = 뒤로, M = 메뉴(추정). 화면 아래 버튼을 마우스로 눌러도 된다.
-창을 닫으면 기기에서 바뀐 내용을 사용자 폴더에 반영한다."""
+소리는 sounddevice가 설치되어 있으면 나온다(-m이면 끔). 창을 닫으면 기기에서 바뀐 내용을 사용자 폴더에 반영한다."""
 import argparse
+import collections
 import os
 import sys
 import time
 import tkinter as tk
 
+import numpy as np
 from PIL import Image, ImageTk
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
@@ -21,10 +23,81 @@ LEFT, BACK, UP, OK, MENU, RIGHT, DOWN = 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80
 KEYS = {"Left": LEFT, "Right": RIGHT, "Up": UP, "Down": DOWN, "Return": OK, "BackSpace": BACK, "m": MENU, "M": MENU}
 PAD = [("뒤로", BACK, 0, 0), ("▲", UP, 0, 1), ("메뉴", MENU, 0, 2), ("◀", LEFT, 1, 0), ("확인", OK, 1, 1), ("▶", RIGHT, 1, 2), ("▼", DOWN, 2, 1)]
 STEP = 1 / 30
+RATES = (8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000)
+FULL_DB = -3                                  # 기기에서 음량을 끝까지 올렸을 때의 코덱 값. PC에서는 이것을 원음 크기로 본다
+
+
+class Sound:
+    """코덱으로 나가는 샘플을 PC로 재생한다. 샘플 속도마다 출력을 하나씩 열어 두고 바뀌면 옮겨 간다."""
+    AHEAD = 0.12                              # 쌓아 두는 양(초)
+
+    def __init__(self, sd):
+        self.sd = sd
+        self.out = {}                         # 속도 -> [출력, 남은 블록들, 남은 프레임 수]
+        self.rate = None
+        self.underruns = 0
+        self.buf = np.zeros((65536, 2), np.int16)
+        for r in (44100, 22050):              # 여는 데 0.5초쯤 걸리므로 자주 쓰는 것은 미리 연다
+            self.line(r)
+
+    def fill(self, line, data, frames):
+        """출력 장치가 부른다."""
+        pos = 0
+        while pos < frames and line[1]:
+            b = line[1][0]
+            n = min(len(b), frames - pos)
+            data[pos:pos + n] = b[:n]
+            pos += n
+            if n == len(b):
+                line[1].popleft()
+            else:
+                line[1][0] = b[n:]
+        line[2] -= pos
+        if pos < frames:
+            data[pos:] = 0
+            self.underruns += line[3]
+            line[3] = False
+
+    def line(self, rate):
+        if rate not in self.out:
+            line = [None, collections.deque(), 0, False]
+            line[0] = self.sd.OutputStream(samplerate=rate, channels=2, dtype="int16", latency=0.05,
+                                           callback=lambda data, frames, t, status: self.fill(line, data, frames))
+            line[0].start()
+            self.out[rate] = line
+        return self.out[rate]
+
+    def pump(self, m):
+        """새 샘플을 옮기고, 목표보다 많이(+) 또는 적게(-) 쌓인 시간을 초로 돌려준다. 소리가 없으면 0."""
+        n = L.t10_audio(m.m, self.buf.ctypes.data, len(self.buf))
+        if not n:
+            if self.rate:
+                self.out[self.rate][3] = False         # 재생이 끝난 것이므로 바닥나도 끊김이 아니다
+            return 0
+        hz = L.t10_audio_hz(m.m)
+        if self.rate:
+            self.out[self.rate][3] = False
+        self.rate = min(RATES, key=lambda r: abs(r - hz))
+        line = self.line(self.rate)
+        if line[2] <= 0:
+            pad = int(self.AHEAD * self.rate)
+            line[1].append(np.zeros((pad, 2), np.int16))
+            line[2] += pad
+        db = [L.t10_volume(m.m, c) for c in (0, 1)]
+        gain = np.array([10 ** (min(v - FULL_DB, 0) / 20) for v in db], np.float32)
+        line[1].append((self.buf[:n] * gain).astype(np.int16))
+        line[2] += n
+        line[3] = True
+        return line[2] / self.rate - self.AHEAD
+
+    def close(self):
+        for line in self.out.values():
+            line[0].close()
 
 
 class App:
-    def __init__(self, data, scale):
+    def __init__(self, data, scale, sound=None):
+        self.sound = sound
         self.root = tk.Tk()
         self.root.title("YP-T10")
         self.scale = scale
@@ -85,6 +158,8 @@ class App:
                 self.root.title(f"YP-T10 - 멈춤: {why}")
                 print(why, self.m.state())
                 break
+        if self.sound:                        # 소리 장치의 속도에 천천히 맞춘다
+            self.start += max(-0.002, min(0.002, self.sound.pump(self.m) * 0.05))
         if self.power_held and self.done > 1.2:
             L.t10_pin(self.m.m, 1, 28, 0)
             self.power_held = False
@@ -96,8 +171,10 @@ class App:
         self.root.after(max(1, int(wait * 1000)), self.tick)
 
     def close(self):
-        n = self.store.close()
         self.stopped = "closed"
+        if self.sound:
+            self.sound.close()
+        n = self.store.close()
         print("사용자 폴더에 반영한 변경:", n if n >= 0 else f"실패 ({n}). 다음에 켤 때 다시 시도하려면 data 폴더를 그대로 두세요")
         self.root.destroy()
 
@@ -107,7 +184,15 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("-d", default=os.path.join(ROOT, "data"))
     ap.add_argument("-x", type=int, default=2)
+    ap.add_argument("-m", action="store_true", help="소리 끄기")
     a = ap.parse_args()
-    app = App(a.d, a.x)
+    snd = None
+    if not a.m:
+        try:
+            import sounddevice
+            snd = Sound(sounddevice)
+        except (ImportError, OSError) as e:
+            print("소리 없이 켭니다:", e)
+    app = App(a.d, a.x, snd)
     app.tick()
     app.root.mainloop()
