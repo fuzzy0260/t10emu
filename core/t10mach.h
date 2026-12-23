@@ -53,5 +53,10 @@ U5API void     t10_adc(t10 *m, int ch, int value);         /* ADC input level, 0
 enum { T10_USER = 0, T10_HIDDEN = 1 };
 typedef int (*t10_disk_fn)(void *ud, int drive, int write, uint32_t lba, uint32_t n, uint8_t *buf);
 U5API void     t10_set_disk(t10 *m, t10_disk_fn fn, void *ud, uint32_t user_sectors);
+/* The whole machine as a block of memory, between two t10_run calls; the disk is not part of it. Loading needs a new machine with
+ * the same ROM and the same disk, and no trace points. 0 = ok; after a failure free the machine. */
+U5API uint8_t *t10_save(t10 *m, uint32_t *len);
+U5API void     t10_buf_free(void *p);
+U5API int      t10_load(t10 *m, const uint8_t *data, uint32_t len);
 U5API uint32_t t10_irq_count(const t10 *m, int n);
 #endif

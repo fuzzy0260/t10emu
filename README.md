@@ -7,6 +7,8 @@ Samsung YP-T10 MP3 플레이어(Telechips **TCC7801**, 320×240 LCD)를 소프�
 
 ## 현재 상태 (2026-12-23)
 
+**Windows 프로그램(`t10emu.exe`)과 안드로이드 앱이 있습니다.** Python 없이 실행되며, 삼성 업데이트 zip을 받은 그대로 읽습니다. 설치와 사용법은 [MANUAL.md](MANUAL.md)에 있습니다. 안드로이드 앱은 아직 실제 폰에서 시험하지 않았습니다. 아래의 Python 도구는 개발과 확인에 씁니다.
+
 **창에서 메뉴를 조작하고 음악을 소리로 들을 수 있습니다.** V3.06 펌웨어가 PC 폴더를 드라이브로 읽고, `T10.RSC`를 스스로 설치합니다. 재생 화면에서 M을 누르면 DNSe 음장과 재생 속도 메뉴가 열립니다. 재생 중에는 창 제목에 가수, 곡명, 재생 시간, 순번이 나옵니다. 소리 크기는 기기 볼륨을 따르고 30이 원음입니다. 펌웨어는 켤 때 볼륨을 15 이하로 낮추고 부팅음을 12로 내지만, 창은 둘 다 30으로 시작합니다. "소리" 메뉴의 "켤 때 볼륨 30으로 시작"을 끄면 다음에 켤 때부터 펌웨어 원래 동작입니다.
 
 | 단계 | 상태 |
@@ -22,6 +24,8 @@ Samsung YP-T10 MP3 플레이어(Telechips **TCC7801**, 320×240 LCD)를 소프�
 | 7-1. 게임, V3.03~V3.07, UI 10종 | 완료 |
 | 8. 음성 녹음 | 완료: PC 마이크 입력, MP3로 저장 |
 | 9. 동영상 | 완료: SVI(MPEG-4 + MP3), WMV(WMV3 Simple Profile + WMA) |
+| 10. Windows 앱 | 완료 |
+| 11. 안드로이드 앱 | 빌드됨. 실제 폰에서는 아직 시험하지 않음 |
 
 ## 실행
 
@@ -44,7 +48,12 @@ python core\test\select_check.py
 python core\test\face_check.py
 python core\test\light_check.py
 python core\test\official_check.py
+python core\test\session_check.py
+win\build.bat
+python core\test\app_check.py
 ```
+
+`session_check`는 앱이 쓰는 C 세션을, `app_check`는 실제 Windows 창을 확인합니다. `core\build_clang.bat`은 폰과 같은 컴파일러와 설정으로 코어를 만들며, `T10CORE` 환경 변수에 그 DLL 경로를 주면 같은 확인을 그 코어로 돌립니다.
 
 처음 한 번은 `data\user\`에 `T10.RSC`를 복사하고 켭니다. 펌웨어가 설치를 마치면 파일을 지웁니다(`data\trash`로 이동). 그다음 다시 켭니다.
 
@@ -81,6 +90,8 @@ python tools\play.py
 - `core/u5folder.c`, `core/t10store.py`: PC 폴더 드라이브(u5emu에서 복사)와 숨은 영역
 - `core/t10m4v.c`: MPEG-4 Simple Profile 디코더. 보조 CPU(ARM946)와 동영상 가속기가 하던 일을 대신합니다 (NOTES.md 2-11)
 - `core/t10vc1.c`: WMV3(VC-1) Simple Profile 디코더. 부호표는 펌웨어에서 읽습니다
+- `core/t10session.c`: 앱이 쓰는 완전한 플레이어(저장장치, 설치, 전원, 상태 저장, 화면). `t10fw.c`와 `t10zip.c`가 공식 zip을 읽고 설치합니다
+- `win/`, `android/`: Windows 프로그램과 안드로이드 앱. `build_all.bat`이 둘 다 `dist/`에 만듭니다
 - `core/t10bt.c`: 블루투스 칩의 명령 응답만 흉내 내는 모델
 - `NOTES.md`: 하드웨어, 펌웨어 형식, 위험 요소, 출처
 - `design/`: 기기 그림 에셋과 그리는 코드
@@ -94,4 +105,4 @@ python tools\play.py
 
 ## 관련 프로젝트
 
-`u5emu`(Samsung YP-U5, STMP3770)의 C CPU 코어, 폴더 드라이브, Windows·안드로이드 앱 뼈대를 재사용할 후보로 봅니다.
+`u5emu`(Samsung YP-U5, STMP3770)의 C CPU 코어, 폴더 드라이브, Windows·안드로이드 앱 뼈대를 가져와 썼습니다.

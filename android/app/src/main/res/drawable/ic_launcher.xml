@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- the player (made from design/assets by android/icon.py) on light grey -->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/body" />
+    <foreground android:drawable="@drawable/ic_device" />
+</adaptive-icon>

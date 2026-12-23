@@ -28,3 +28,6 @@ ref/
 
 # contains a picture from the firmware
 design/preview.png
+
+# Windows player: the folder with the program, firmware and state
+win/t10emu/

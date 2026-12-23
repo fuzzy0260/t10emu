@@ -21,7 +21,7 @@ class Track(C.Structure):
         return getattr(self, name).decode("utf-8", "replace")
 
 
-L = C.CDLL(os.path.join(HERE, "build", "t10core.dll"))
+L = C.CDLL(os.environ.get("T10CORE") or os.path.join(HERE, "build", "t10core.dll"))      # T10CORE: 다른 컴파일러로 만든 코어를 확인할 때
 P, U, Q, I = C.c_void_p, C.c_uint32, C.c_uint64, C.c_int
 for name, res, args in (
     ("t10_new", P, [C.c_char_p, U]), ("t10_free", None, [P]), ("t10_cpu", P, [P]), ("t10_firmware", C.c_char_p, [P]), ("t10_set_trace", None, [P, TRACE, P]),

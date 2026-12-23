@@ -3,6 +3,7 @@
 #include "t10bt.h"
 #include "t10m4v.h"
 #include "t10vc1.h"
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
@@ -838,3 +839,64 @@ static uint8_t *phys(t10 *m, uint32_t pa, uint32_t n)
 }
 int t10_read(t10 *m, uint32_t pa, void *dst, uint32_t n) { uint8_t *p = phys(m, pa, n); if (!p) return -1; memcpy(dst, p, n); return 0; }
 int t10_write(t10 *m, uint32_t pa, const void *src, uint32_t n) { uint8_t *p = phys(m, pa, n); if (!p) return -1; memcpy(p, src, n); return 0; }
+
+/* ---- saved state ---- */
+typedef struct { uint8_t *p; size_t n, cap; int loading, bad; } snap;
+static void snap_io(void *ctx, void *p, size_t n)
+{
+    snap *s = ctx;
+    if (s->bad) { if (s->loading) memset(p, 0, n); return; }
+    if (s->loading) { if (n > s->cap - s->n) { s->bad = 1; memset(p, 0, n); return; } memcpy(p, s->p + s->n, n); }
+    else {
+        if (n > s->cap - s->n) { size_t c = s->cap * 2 + n; uint8_t *q = realloc(s->p, c); if (!q) { s->bad = 1; return; } s->p = q; s->cap = c; }
+        memcpy(s->p + s->n, p, n);
+    }
+    s->n += n;
+}
+static void snap_mem(snap *s, uint8_t *p, size_t size)      /* pages of zeros are left out */
+{
+    for (size_t o = 0; o < size; o += 4096) {
+        size_t n = size - o < 4096 ? size - o : 4096; uint8_t full = 0;
+        if (!s->loading) for (size_t i = 0; i < n && !full; i++) full = p[o + i] != 0;
+        snap_io(s, &full, 1);
+        if (full) snap_io(s, p + o, n); else if (s->loading) memset(p + o, 0, n);
+    }
+}
+#define SPAN(from, to) snap_io(s, (uint8_t *)m + offsetof(t10, from), offsetof(t10, to) - offsetof(t10, from))
+#define ONE(x) snap_io(s, &(x), sizeof(x))
+static void snap_state(t10 *m, snap *s)
+{
+    uint32_t id[4] = {0x53303154, 1, (uint32_t)sizeof *m, m->fw ? (uint32_t)(m->fw - FW) : 99}, was[4], sectors = m->dsec;
+    memcpy(was, id, sizeof id); ONE(id); ONE(sectors);
+    if (memcmp(was, id, sizeof id) || sectors != m->dsec) { s->bad = 1; return; }
+    u5_state_io(m->cpu, snap_io, s, s->loading);
+    snap_mem(s, m->sdram, SDRAM_SIZE);
+    snap_mem(s, m->itcm, sizeof m->itcm); snap_mem(s, m->low, sizeof m->low); snap_mem(s, m->sram, sizeof m->sram); snap_mem(s, m->dtcm, sizeof m->dtcm);
+    snap_mem(s, m->sram2, sizeof m->sram2); snap_mem(s, m->brom, sizeof m->brom); snap_mem(s, m->vmt, sizeof m->vmt);
+    ONE(m->skipped);
+    for (int i = 0; i < (int)(sizeof m->page / sizeof *m->page); i++) {
+        uint8_t used = m->page[i] != NULL; ONE(used);
+        if (used && !m->page[i] && !(m->page[i] = calloc(1024, 4))) { s->bad = 1; return; }
+        if (used) snap_mem(s, (uint8_t *)m->page[i], 4096); else if (m->page[i]) memset(m->page[i], 0, 4096);
+    }
+    SPAN(ien, bt);
+    { t10bt b = m->bt; b.log = 0; b.ud = 0; ONE(b); b.log = m->bt.log; b.ud = m->bt.ud; m->bt = b; }
+    SPAN(dll, mic);
+    ONE(m->started);
+    ONE(m->sub.base); ONE(m->sub.tx); ONE(m->sub.cmd); ONE(m->sub.reply); ONE(m->sub.ntx); ONE(m->sub.nreply); ONE(m->sub.due);
+    if (t10m4v_state(m->sub.m4v, snap_io, s, s->loading) || t10vc1_state(m->sub.vc1, snap_io, s, s->loading)) s->bad = 1;
+}
+uint8_t *t10_save(t10 *m, uint32_t *len)
+{
+    snap s = {0}; s.cap = SDRAM_SIZE + 0x200000; s.p = malloc(s.cap); if (!s.p) s.bad = 1;
+    snap_state(m, &s); *len = 0;
+    if (s.bad || s.n > 0x7FFFFFFF) { free(s.p); return NULL; }
+    *len = (uint32_t)s.n; return s.p;
+}
+void t10_buf_free(void *p) { free(p); }
+int t10_load(t10 *m, const uint8_t *data, uint32_t len)
+{
+    snap s = {0}; s.p = (uint8_t *)data; s.cap = len; s.loading = 1;
+    snap_state(m, &s); m->pcmr = m->pcmw; m->micr = m->micw; m->idle = 0;
+    return s.bad || s.n != len ? -1 : 0;
+}

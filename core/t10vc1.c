@@ -469,6 +469,19 @@ static void release(t10vc1 *d)
 t10vc1 *t10vc1_new(void) { return calloc(1, sizeof(t10vc1)); }
 void t10vc1_free(t10vc1 *d) { if (d) { release(d); free(d); } }
 void t10vc1_reset(t10vc1 *d) { release(d); }
+static int buffers(t10vc1 *d)
+{
+    d->mbw = (d->w + 15) / 16; d->mbh = (d->h + 15) / 16;
+    int n = d->mbw * d->mbh, ok = 1;
+    for (int i = 0; i < 3; i++) {
+        int b = i ? n : 4 * n;
+        ok &= !!(d->intra[i] = calloc(b, 1)) & !!(d->dc[i] = calloc(b, 2)) & !!(d->ac[i] = calloc(b, 32));
+        ok &= !!(d->cur[i] = calloc(b, 64)) & !!(d->ref[i] = calloc(b, 64)) & !!(d->res[i] = calloc(b, 128));
+    }
+    ok &= !!(d->p4 = calloc(n + 1, 1)) & !!(d->pskip = calloc(n + 1, 1)) & !!(d->mv = calloc(4 * n, sizeof(mv))) & !!(d->cbf = calloc(4 * n, 1));
+    if (!ok) { release(d); return -1; }
+    return d->ready = 1, 0;
+}
 int t10vc1_start(t10vc1 *d, const uint8_t *c, int w, int h)
 {
     release(d);
@@ -479,16 +492,29 @@ int t10vc1_start(t10vc1 *d, const uint8_t *c, int w, int h)
     d->multires = F(17, 1); d->vstransform = F(11, 1); d->overlap = F(9, 1); d->rangered = F(7, 1);
     d->quantizer = F(2, 2); d->finterp = F(1, 1); d->res_rtm = F(0, 1);
 #undef F
-    d->w = w; d->h = h; d->mbw = (w + 15) / 16; d->mbh = (h + 15) / 16;
-    int n = d->mbw * d->mbh, ok = 1;
-    for (int i = 0; i < 3; i++) {
-        int b = i ? n : 4 * n;
-        ok &= !!(d->intra[i] = calloc(b, 1)) & !!(d->dc[i] = calloc(b, 2)) & !!(d->ac[i] = calloc(b, 32));
-        ok &= !!(d->cur[i] = calloc(b, 64)) & !!(d->ref[i] = calloc(b, 64)) & !!(d->res[i] = calloc(b, 128));
+    d->w = w; d->h = h;
+    return buffers(d);
+}
+int t10vc1_state(t10vc1 *d, void (*io)(void *, void *, size_t), void *ctx, int loading)
+{
+    t10vc1 was;
+    if (!loading) was = *d; else memset(&was, 0, sizeof was);
+    io(ctx, &was, offsetof(t10vc1, p4));
+    if (loading) {
+        release(d);
+        if (!was.ready) return 0;
+        if (was.w < 1 || was.h < 1 || was.w > 720 || was.h > 576) return -1;
+        d->w = was.w; d->h = was.h; if (buffers(d) || d->mbw != was.mbw || d->mbh != was.mbh) { release(d); return -1; }
+        memcpy(d, &was, offsetof(t10vc1, p4));
     }
-    ok &= !!(d->p4 = calloc(n + 1, 1)) & !!(d->pskip = calloc(n + 1, 1)) & !!(d->mv = calloc(4 * n, sizeof(mv))) & !!(d->cbf = calloc(4 * n, 1));
-    if (!ok) { release(d); return -1; }
-    return d->ready = 1, 0;
+    if (!d->ready) return 0;
+    size_t n = (size_t)d->mbw * d->mbh;
+    for (int i = 0; i < 3; i++) {
+        size_t b = i ? n : 4 * n;
+        io(ctx, d->intra[i], b); io(ctx, d->dc[i], b * 2); io(ctx, d->ac[i], b * 32); io(ctx, d->cur[i], b * 64); io(ctx, d->ref[i], b * 64);
+    }
+    io(ctx, d->p4, n); io(ctx, d->pskip, n); io(ctx, d->mv, 4 * n * sizeof(mv)); io(ctx, d->cbf, 4 * n);
+    return 0;
 }
 int t10vc1_decode(t10vc1 *d, const uint8_t *tables, const uint8_t *buf, uint32_t size, uint8_t *const cur[3])
 {

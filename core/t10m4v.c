@@ -462,3 +462,14 @@ int t10m4v_decode(t10m4v *d, const uint8_t *buf, uint32_t size, int header_only,
     if (used) { *used = r == M4V_END ? size : (d->pos + 7) >> 3; if (*used > size) *used = size; }
     return r;
 }
+
+int t10m4v_state(t10m4v *d, void (*io)(void *, void *, size_t), void *ctx, int loading)
+{
+    int n = d->alloc;
+    if (loading) { free(d->pr); free(d->mv); free(d->intra); free(d->mbqp); memset(d, 0, sizeof *d); }
+    io(ctx, d, offsetof(t10m4v, pr)); io(ctx, &n, sizeof n);
+    if (loading) { if (n < 0 || n > 0x10000 || d->mbw < 0 || d->mbh < 0 || d->mbw > 0x100 || d->mbh > 0x100 || (n && d->mbw * d->mbh > n) || (!n && d->have_vol)) { memset(d, 0, sizeof *d); return -1; }
+        if (n) { int w = d->mbw, h = d->mbh; d->mbw = n; d->mbh = 1; if (alloc(d)) return -1; d->mbw = w; d->mbh = h; } }
+    if (n) { io(ctx, d->pr, (size_t)n * 6 * sizeof *d->pr); io(ctx, d->mv, (size_t)n * 4 * sizeof *d->mv); io(ctx, d->intra, n); io(ctx, d->mbqp, n); }
+    return 0;
+}
