@@ -41,11 +41,15 @@ def compose(m, path=None):
     """세 레이어를 각자의 위치에 차례로 겹친 화면. 자홍색(565로 F81F)은 투명으로 보고, 빈 곳은 검은색이다."""
     size = L.t10_reg(m.m, LCD + 0x5C)          # 화면 크기: 높이 << 16 | 너비
     w, h = size & 0xFFFF, size >> 16
-    ims = [x for x in (layer(m, b) for b in (0x68, 0x8C, 0xB0)) if x]
-    if not ims or not (0 < w <= 1024 and 0 < h <= 1024):
+    on = L.t10_reg(m.m, LCD)                   # 비트 1~3: 레이어 켜기 (게임은 가운데 레이어만 켠다)
+    ims = [(n, layer(m, b)) for n, b in enumerate((0x68, 0x8C, 0xB0)) if on >> (n + 1) & 1]
+    if not (0 < w <= 1024 and 0 < h <= 1024):
         return None
     im = Image.new("RGB", (w, h))
-    for n, (pos, i) in enumerate(ims):
+    for n, x in ims:
+        if not x:
+            continue
+        pos, i = x
         at = pos & 0xFFFF, pos >> 16
         if n:
             a = np.array(i)

@@ -10,6 +10,7 @@ extracted/
 
 # personal data, drive images, machine snapshots
 data/
+data-*/
 profile/
 *.vhd
 *.snap

@@ -11,6 +11,7 @@
 struct region { uint32_t base, size; uint8_t *p; };
 
 struct t10 {
+    const struct fw *fw;                     /* known firmware version, or NULL: no idle skipping and no storage */
     u5cpu *cpu;
     uint8_t *sdram, itcm[0x1000], low[0x10000], sram[0x18000], dtcm[0x2000], sram2[0x10000], brom[0x2000], vmt[0xC000];
     struct region rg[7];
@@ -451,19 +452,29 @@ static void mmio_wr(void *ud, uint32_t pa, uint32_t v, int size, int *fail)
 
 /* ---- watch points: report and carry on ---- */
 static int disk_hle(t10 *m, uint32_t pc);
-/* Scheduler's idle loop (V3.06): spins until one of two words changes, which only an interrupt can do. */
-enum { IDLE_LOOP = 0x20286864, IDLE_HISR = 0x21165444, IDLE_TASK = 0x21165420, IDLE_CODE = 0xE5920000 };
+/* Addresses that differ between firmware versions (NOTES.md 2-10).
+ * idle: the scheduler's loop that spins until hisr or task changes, which only an interrupt can do.
+ * nand: the NAND driver's first entry point; the others follow at fixed distances. drv, flag: its data. */
+static const struct fw { const char *name; uint32_t size, idle, hisr, task, nand, drv, flag; } FW[] = {
+    {"V3.03 MSC", 3566248, 0x2028674C, 0x21165324, 0x21165300, 0x20039F00, 0x2042E648, 0x2035A481},
+    {"V3.03 MTP", 3566248, 0x20286748, 0x21165324, 0x21165300, 0x20039EF4, 0x2042E648, 0x2035A4C1},
+    {"V3.06 MSC", 3566536, 0x20286864, 0x21165444, 0x21165420, 0x20039F10, 0x2042E768, 0x2035A599},
+    {"V3.06 MTP", 3566536, 0x20286864, 0x21165444, 0x21165420, 0x20039F04, 0x2042E768, 0x2035A5E1},
+    {"V3.07 MSC", 3566568, 0x20286888, 0x21165464, 0x21165440, 0x20039F10, 0x2042E788, 0x2035A5B9},
+    {"V3.07 MTP", 3566568, 0x20286888, 0x21165464, 0x21165440, 0x20039F04, 0x2042E788, 0x2035A601},
+};
+enum { IDLE_CODE = 0xE5920000, NAND_CODE = 0xE92D407C };
 static uint32_t word(t10 *m, uint32_t a) { uint8_t *p = phys(m, a, 4); uint32_t v = 0; if (p) memcpy(&v, p, 4); return v; }
 static int on_watch(u5cpu *c, uint32_t pc, void *ud)
 {
     t10 *m = ud;
-    if (pc == IDLE_LOOP) {
-        if (!word(m, IDLE_HISR) && !word(m, IDLE_TASK)) { m->idle = 1; u5_request_stop(c); }
+    if (m->fw && pc == m->fw->idle) {
+        if (!word(m, m->fw->hisr) && !word(m, m->fw->task)) { m->idle = 1; u5_request_stop(c); }
         return 0;
     }
     for (int i = 0; i < m->nwatch; i++)
         if (m->watch[i] == pc) { if (m->trace) m->trace(m->tud, 'H', pc, u5_get_reg(c, 0), u5_get_reg(c, 14), now(m)); break; }
-    return m->disk ? disk_hle(m, pc) : 0;
+    return m->disk && m->fw ? disk_hle(m, pc) : 0;
 }
 void t10_watch(t10 *m, uint32_t pc)
 {
@@ -475,16 +486,17 @@ void t10_pin(t10 *m, int port, int bit, int level)
     if (level) m->ext[port] |= 1u << bit; else m->ext[port] &= ~(1u << bit);
 }
 
-/* ---- storage: NAND driver entry points of firmware V3.06 (NOTES.md 2-4) ---- */
-enum { NAND_INIT = 0x20039F10, NAND_READ = 0x20039FBC, NAND_WRITE = 0x2003A0B4, NAND_HDREAD = 0x2003A1F0, NAND_HDWRITE = 0x2003A28C,
-       NAND_IOCTL = 0x2003A324, NAND_SERIAL = 0x2003A728, NAND_DRV = 0x2042E768, HIDDEN_SECTORS = 0x2A20A };
+/* ---- storage: the NAND driver's entry points as offsets from fw.nand (NOTES.md 2-4) ---- */
+enum { NAND_INIT = 0, NAND_READ = 0xAC, NAND_WRITE = 0x1A4, NAND_HDREAD = 0x2E0, NAND_HDWRITE = 0x37C,
+       NAND_IOCTL = 0x414, NAND_SERIAL = 0x818, HIDDEN_SECTORS = 0x2A20A };
 
 static void put(t10 *m, uint32_t a, uint32_t v, int n) { uint8_t *p = phys(m, a, n); if (p) memcpy(p, &v, n); }
 
 static void nand_mount(t10 *m)               /* the driver's record: state, total, cylinders, heads, sectors */
 {
-    put(m, NAND_DRV, 1, 2); put(m, NAND_DRV + 4, m->dsec, 4);
-    put(m, NAND_DRV + 8, m->dsec >> 14, 2); put(m, NAND_DRV + 10, 256, 2); put(m, NAND_DRV + 12, 64, 1);
+    uint32_t d = m->fw->drv;
+    put(m, d, 1, 2); put(m, d + 4, m->dsec, 4);
+    put(m, d + 8, m->dsec >> 14, 2); put(m, d + 10, 256, 2); put(m, d + 12, 64, 1);
 }
 static uint32_t transfer(t10 *m, int drive, int write, uint32_t lba, uint32_t n, uint32_t va)
 {
@@ -496,7 +508,7 @@ static uint32_t nand_ioctl(t10 *m, uint32_t fn, uint32_t arg)
 {
     switch (fn) {
     case 0:  nand_mount(m); return 0;
-    case 1:  put(m, 0x2035A599, 0, 1); put(m, arg, 256, 2); put(m, arg + 2, m->dsec >> 14, 2); put(m, arg + 4, 64, 2); put(m, arg + 6, 512, 2); return 0;
+    case 1:  put(m, m->fw->flag, 0, 1); put(m, arg, 256, 2); put(m, arg + 2, m->dsec >> 14, 2); put(m, arg + 4, 64, 2); put(m, arg + 6, 512, 2); return 0;
     case 2:  note(m, 'D', 0xF0000002, arg); return 0x80000011u;       /* low-level format: refused, the drive is a folder */
     case 14: put(m, arg, 64, 2); return 0;                            /* preferred transfer size in sectors */
     case 24: put(m, arg, HIDDEN_SECTORS, 4); return 0;
@@ -509,7 +521,7 @@ static int disk_hle(t10 *m, uint32_t pc)
 {
     uint32_t a[4], r;
     for (int i = 0; i < 4; i++) a[i] = u5_get_reg(m->cpu, i);
-    switch (pc) {
+    switch (pc - m->fw->nand) {
     case NAND_INIT:    nand_mount(m); r = 0; break;
     case NAND_READ:    r = transfer(m, T10_USER, 0, a[1], a[2], a[3]); break;
     case NAND_WRITE:   r = transfer(m, T10_USER, 1, a[1], a[2], a[3]); break;
@@ -526,7 +538,7 @@ static int disk_hle(t10 *m, uint32_t pc)
 void t10_set_disk(t10 *m, t10_disk_fn fn, void *ud, uint32_t user_sectors)
 {
     static const uint32_t entry[] = {NAND_INIT, NAND_READ, NAND_WRITE, NAND_HDREAD, NAND_HDWRITE, NAND_IOCTL, NAND_SERIAL};
-    if (!m->disk) for (int i = 0; i < 7; i++) u5_hle_add(m->cpu, entry[i]);
+    if (!m->disk && m->fw) for (int i = 0; i < 7; i++) u5_hle_add(m->cpu, m->fw->nand + entry[i]);
     m->disk = fn; m->dud = ud; m->dsec = user_sectors & ~0x3FFFu;
 }
 
@@ -557,7 +569,9 @@ t10 *t10_new(const uint8_t *rom, uint32_t size)
     m->ext[TP_PORT] = TP_SCL | TP_SDA; m->tp.scl = m->tp.sda = 1;       /* ATTN low: the chip reports its power-up */
     m->clock = days(2008, 6, 1) * 86400;
     t10bt_init(&m->bt, T10_TPS / 1000); m->bt.log = bt_log; m->bt.ud = m;
-    if (word(m, IDLE_LOOP) == IDLE_CODE) u5_hle_add(m->cpu, IDLE_LOOP);
+    for (int i = 0; i < (int)(sizeof FW / sizeof *FW); i++)
+        if (size == FW[i].size && word(m, FW[i].idle) == IDLE_CODE && word(m, FW[i].nand) == NAND_CODE) m->fw = &FW[i];
+    if (m->fw) u5_hle_add(m->cpu, m->fw->idle);
     u5_reset(m->cpu);
     u5_branch(m->cpu, 0x20000000);
     return m;
@@ -569,6 +583,7 @@ void t10_free(t10 *m)
     u5_free(m->cpu); free(m->sdram); free(m->seen); free(m->pcm); free(m);
 }
 u5cpu *t10_cpu(t10 *m) { return m->cpu; }
+const char *t10_firmware(const t10 *m) { return m->fw ? m->fw->name : NULL; }
 void t10_set_trace(t10 *m, t10_trace_fn fn, void *ud) { m->trace = fn; m->tud = ud; }
 uint32_t t10_irq_count(const t10 *m, int n) { return m->cnt[n & 31]; }
 

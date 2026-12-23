@@ -1,5 +1,5 @@
 """T10을 창에서 켠다. 처음이면 data/user/에 T10.RSC를 넣고 한 번 켜서 설치한다(README 참고).
-사용법: python tools/play.py [-d data] [-x 2]
+사용법: python tools/play.py [-d data] [-x 2] [-r T10.ROM]
 
 방향키 = 상하좌우, Enter = 확인, Backspace = 뒤로, M = 메뉴(재생 화면에서 DNSe 등). 화면 아래 버튼을 마우스로 눌러도 된다.
 소리는 sounddevice가 설치되어 있으면 나온다(-m이면 끔). 창을 닫으면 기기에서 바뀐 내용을 사용자 폴더에 반영한다."""
@@ -16,7 +16,7 @@ from PIL import Image, ImageTk
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path[:0] = [os.path.join(ROOT, "core"), os.path.join(ROOT, "tools")]
 from screen import compose
-from t10c import L, T10, TPS
+from t10c import L, ROM, T10, TPS
 from t10store import Storage
 
 LEFT, BACK, UP, OK, MENU, RIGHT, DOWN = 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80
@@ -96,7 +96,7 @@ class Sound:
 
 
 class App:
-    def __init__(self, data, scale, sound=None):
+    def __init__(self, data, scale, sound=None, rom=ROM):
         self.sound = sound
         self.root = tk.Tk()
         self.root.title("YP-T10")
@@ -116,7 +116,7 @@ class App:
         self.root.protocol("WM_DELETE_WINDOW", self.close)
         self.held = 0
         self.store = Storage(data)
-        self.m = T10()
+        self.m = T10(rom)
         self.m.attach(self.store)
         t = time.time()
         L.t10_set_clock(self.m.m, int(t) + time.localtime(t).tm_gmtoff)
@@ -184,6 +184,7 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("-d", default=os.path.join(ROOT, "data"))
     ap.add_argument("-x", type=int, default=2)
+    ap.add_argument("-r", default=ROM, help="펌웨어 (T10.ROM 또는 T10J.ROM)")
     ap.add_argument("-m", action="store_true", help="소리 끄기")
     a = ap.parse_args()
     snd = None
@@ -193,6 +194,6 @@ if __name__ == "__main__":
             snd = Sound(sounddevice)
         except (ImportError, OSError) as e:
             print("소리 없이 켭니다:", e)
-    app = App(a.d, a.x, snd)
+    app = App(a.d, a.x, snd, a.r)
     app.tick()
     app.root.mainloop()

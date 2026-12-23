@@ -18,7 +18,8 @@ Samsung YP-T10 MP3 플레이어(Telechips **TCC7801**, 320×240 LCD)를 소프�
 | 4. 버튼과 터치 입력 | 완료: 터치 버튼 7개 |
 | 5. 저장장치 | 완료: 사용자 드라이브는 PC 폴더, 리소스는 `hidden.img` |
 | 6. 음악 재생 | 완료: MP3, MP2, WMA, OGG, AAC, M4A와 DNSe 음장 |
-| 7. 사진, 텍스트 | 완료. 게임은 별도 배포 파일이 필요해 시험 전 |
+| 7. 사진, 텍스트 | 완료 |
+| 7-1. 게임, V3.03~V3.07, UI 10종 | 완료 |
 | 8. 동영상 | 시작 전 |
 
 ## 실행
@@ -33,6 +34,7 @@ python core\test\touch_check.py
 python core\test\play_check.py
 python core\test\format_check.py
 python core\test\viewer_check.py
+python core\test\official_check.py
 ```
 
 처음 한 번은 `data\user\`에 `T10.RSC`를 복사하고 켭니다. 펌웨어가 설치를 마치면 파일을 지웁니다(`data\trash`로 이동). 그다음 다시 켭니다.
@@ -61,6 +63,7 @@ python tools\play.py
 - `core/t10bt.c`: 블루투스 칩의 명령 응답만 흉내 내는 모델
 - `NOTES.md`: 하드웨어, 펌웨어 형식, 위험 요소, 출처
 - `tools/play.py`: 창에서 조작하기
+- `tools/skin.py`: 삼성이 배포한 UI나 다른 버전을 별도 폴더에 준비하기 (`firmware/samsung/`에 공식 zip 필요, 출처는 NOTES.md S12, S13)
 - `tools/boot.py`, `tools/screen.py`: 부팅 로그와 화면 캡처
 - `tools/t10info.py`: ROM의 CRC와 RSC 구역 검사
 - `firmware/`: 업데이트 파일을 두는 곳 (Git 제외)

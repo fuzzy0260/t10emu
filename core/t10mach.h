@@ -16,6 +16,7 @@ U5API t10     *t10_new(const uint8_t *rom, uint32_t size);
 U5API void     t10_free(t10 *m);
 U5API u5cpu   *t10_cpu(t10 *m);
 U5API void     t10_set_trace(t10 *m, t10_trace_fn fn, void *ud);
+U5API const char *t10_firmware(const t10 *m);            /* recognised version, NULL if unknown (then t10_set_disk has no effect) */
 U5API int      t10_run(t10 *m, uint64_t ticks);           /* returns the U5_STOP_* reason */
 U5API uint64_t t10_ticks(const t10 *m);                    /* includes time skipped while idle */
 U5API int      t10_read(t10 *m, uint32_t pa, void *dst, uint32_t n);
@@ -35,7 +36,7 @@ U5API void     t10_touch(t10 *m, uint32_t buttons);
 U5API void     t10_set_clock(t10 *m, int64_t local_seconds);   /* real-time clock, seconds since 1970 in local time; the firmware takes 2005..2030 */
 U5API int64_t  t10_clock(const t10 *m);
 U5API void     t10_adc(t10 *m, int ch, int value);         /* ADC input level, 0..1023; channel 0 = battery */
-/* Storage: the firmware's own NAND driver (V3.06) is replaced at its sector interface.
+/* Storage: the firmware's own NAND driver is replaced at its sector interface.
  * drive 0 = user drive, 1 = hidden area (fonts, images, settings). 512-byte sectors, 0 = ok. */
 enum { T10_USER = 0, T10_HIDDEN = 1 };
 typedef int (*t10_disk_fn)(void *ud, int drive, int write, uint32_t lba, uint32_t n, uint8_t *buf);

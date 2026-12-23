@@ -13,7 +13,7 @@ TRACE = C.CFUNCTYPE(None, C.c_void_p, C.c_int, C.c_uint32, C.c_uint32, C.c_uint3
 L = C.CDLL(os.path.join(HERE, "build", "t10core.dll"))
 P, U, Q, I = C.c_void_p, C.c_uint32, C.c_uint64, C.c_int
 for name, res, args in (
-    ("t10_new", P, [C.c_char_p, U]), ("t10_free", None, [P]), ("t10_cpu", P, [P]), ("t10_set_trace", None, [P, TRACE, P]),
+    ("t10_new", P, [C.c_char_p, U]), ("t10_free", None, [P]), ("t10_cpu", P, [P]), ("t10_firmware", C.c_char_p, [P]), ("t10_set_trace", None, [P, TRACE, P]),
     ("t10_run", I, [P, Q]), ("t10_ticks", Q, [P]), ("t10_read", I, [P, U, P, U]), ("t10_write", I, [P, U, C.c_char_p, U]),
     ("t10_reg", U, [P, U]), ("t10_set_reg", None, [P, U, U]), ("t10_irq_count", U, [P, I]),
     ("t10_set_disk", None, [P, DISK, P, U]), ("t10_touch", None, [P, U]), ("t10_audio", U, [P, P, U]), ("t10_audio_hz", U, [P]), ("t10_volume", I, [P, I]), ("t10_set_clock", None, [P, C.c_int64]), ("t10_clock", C.c_int64, [P]), ("t10_watch", None, [P, U]), ("t10_adc", None, [P, I, I]), ("t10_pin", None, [P, I, I, I]),
@@ -36,6 +36,8 @@ class T10:
 
     def attach(self, store):
         """store: t10store.Storage"""
+        if not L.t10_firmware(self.m):
+            raise ValueError("주소를 모르는 펌웨어 버전이라 저장장치를 붙일 수 없습니다 (NOTES.md 2-10)")
         self._disk = DISK(store.request)
         L.t10_set_disk(self.m, self._disk, None, store.sectors)
 
