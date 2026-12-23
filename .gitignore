@@ -25,3 +25,6 @@ __pycache__/
 
 # reference documents owned by others (service manual)
 ref/
+
+# contains a picture from the firmware
+design/preview.png

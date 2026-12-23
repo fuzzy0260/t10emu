@@ -1,12 +1,14 @@
 """T10을 창에서 켠다. 처음이면 data/user/에 T10.RSC를 넣고 한 번 켜서 설치한다(README 참고).
-사용법: python tools/play.py [-d data] [-x 2] [-r T10.ROM]
+사용법: python tools/play.py [-d data] [-x 1.25] [-r T10.ROM]
 
-방향키 = 상하좌우, Enter = 확인, Backspace = 뒤로, M = 메뉴(재생 화면에서 DNSe 등). 화면 아래 터치 패드를 마우스로 누르거나 끌어도 된다.
+방향키 = 상하좌우, Enter = 확인, Backspace = 뒤로, M = 메뉴(재생 화면에서 DNSe 등). 그림의 버튼을 마우스로 누르거나 끌어도 된다.
+오른쪽 옆 스위치: 아래쪽을 3초쯤 누르면(P) 꺼지고 다시 누르면 켜진다. 위쪽을 누르면(H) 홀드가 걸리고 풀린다.
 위쪽 "버전/UI" 메뉴에서 삼성이 배포한 버전과 UI를 골라 바꾼다(firmware/samsung/에 공식 zip 필요). 고른 것은 다음에도 쓴다.
 기기가 음성 녹음을 하는 동안에만 PC의 기본 마이크를 연다(-M이면 쓰지 않고 무음으로 녹음).
 소리는 sounddevice가 설치되어 있으면 나온다(-m이면 끔). 창을 닫으면 기기에서 바뀐 내용을 사용자 폴더에 반영한다."""
 import argparse
 import collections
+import json
 import os
 import sys
 import threading
@@ -25,8 +27,10 @@ from t10c import L, ROM, T10, TPS
 from t10store import Storage
 
 LEFT, BACK, UP, OK, MENU, RIGHT, DOWN = 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80
-KEYS = {"Left": LEFT, "Right": RIGHT, "Up": UP, "Down": DOWN, "Return": OK, "BackSpace": BACK, "m": MENU, "M": MENU}
-PAD = [("뒤로", BACK, 0, 0), ("▲", UP, 0, 1), ("메뉴", MENU, 0, 2), ("◀", LEFT, 1, 0), ("확인", OK, 1, 1), ("▶", RIGHT, 1, 2), ("▼", DOWN, 2, 1)]
+POWER, HOLD = 1, 3                            # 옆 스위치. design/assets의 button_map.png와 같은 번호
+KEYS = {"Left": LEFT, "Right": RIGHT, "Up": UP, "Down": DOWN, "Return": OK, "BackSpace": BACK, "m": MENU, "M": MENU, "p": POWER, "P": POWER, "h": HOLD, "H": HOLD}
+PADS = {"left": LEFT, "back": BACK, "up": UP, "ok": OK, "menu": MENU, "right": RIGHT, "down": DOWN}
+ASSETS = os.path.join(ROOT, "design", "assets")
 STEP = 1 / 30
 RATES = (8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000)
 FULL_DB = -3                                  # 기기에서 음량을 끝까지 올렸을 때의 코덱 값. PC에서는 이것을 원음 크기로 본다
@@ -138,27 +142,74 @@ class Mic:
             self.line = None
 
 
+class Face:
+    """design/assets의 조각으로 그린 기기. 화면, 눌린 버튼, 스위치만 바뀐다."""
+    def __init__(self, root, scale):
+        with open(os.path.join(ASSETS, "layout.json")) as f:
+            self.scales = json.load(f)["scales"]
+        room = root.winfo_screenheight() - 120
+        fit = [s for s in self.scales if self.scales[s]["canvas"]["h"] <= room]
+        self.size = f"x{scale:g}" if scale else (fit or ["x1"])[-1]
+        self.info = self.scales[self.size]
+        c = self.info["canvas"]
+        self.canvas = tk.Canvas(root, width=c["w"], height=c["h"], bg="#d9dade", highlightthickness=0)
+        self.items, self.photos = {}, {}
+        with Image.open(self.path("button_map")) as im:
+            self.map = im.copy()
+        for name in ("shadow", "body", "switch", "switch_hold", "switch_power"):
+            self.add(name)
+        self.screen = self.canvas.create_image(self.info["screen"]["x"], self.info["screen"]["y"], anchor="nw")
+        for name in ["keys"] + ["key_" + k for k in PADS] + ["glare"]:
+            self.add(name)
+
+    def path(self, name):
+        return os.path.join(ASSETS, self.size, name + ".png")
+
+    def add(self, name):
+        with Image.open(self.path(name)) as im:
+            self.photos[name] = ImageTk.PhotoImage(im)
+        at = self.info["layers"][name + ".png"]
+        self.items[name] = self.canvas.create_image(at["x"], at["y"], anchor="nw", image=self.photos[name])
+
+    def show(self, name, on):
+        self.canvas.itemconfig(self.items[name], state="normal" if on else "hidden")
+
+    def state(self, held, switch, lit):
+        """held: 눌린 버튼 비트, switch: "switch", "switch_hold", "switch_power", lit: 켜져 있음"""
+        for k, bit in PADS.items():
+            self.show("key_" + k, lit and held & bit)
+        for s in ("switch", "switch_hold", "switch_power"):
+            self.show(s, s == switch)
+        self.show("keys", lit)
+        self.canvas.itemconfig(self.screen, state="normal" if lit else "hidden")
+
+    def draw(self, im):
+        s = self.info["screen"]
+        if im.size != (s["w"], s["h"]):
+            im = im.resize((s["w"], s["h"]), Image.NEAREST if s["pixel"] == int(s["pixel"]) else Image.BICUBIC)
+        self.photo = ImageTk.PhotoImage(im)
+        self.canvas.itemconfig(self.screen, image=self.photo)
+
+    def button(self, x, y):
+        return self.map.getpixel((x, y)) if 0 <= x < self.map.width and 0 <= y < self.map.height else 0
+
+
 class App:
     def __init__(self, data, scale, sound=None, rom=ROM, mic=None, remember=False):
         self.sound = sound
         self.mic = mic
         self.root = tk.Tk()
         self.root.title("YP-T10")
-        self.scale = scale
-        self.view = tk.Label(self.root, bg="black", bd=0)
-        self.view.grid(row=0, column=0, columnspan=3)
-        self.pad = {}                         # 위젯 -> 버튼
+        self.root.resizable(False, False)
+        self.face = Face(self.root, scale)
+        self.face.canvas.pack()
+        self.face.canvas.bind("<ButtonPress-1>", self.press)
+        self.face.canvas.bind("<B1-Motion>", self.slide)
+        self.face.canvas.bind("<ButtonRelease-1>", lambda e: self.point(0))
         self.finger = 0                       # 마우스가 누르고 있는 버튼
-        for text, bit, r, c in PAD:
-            b = tk.Label(self.root, text=text, relief="raised", padx=8, pady=8)
-            b.grid(row=r + 1, column=c, sticky="nsew")
-            self.pad[b] = bit
-            b.bind("<ButtonPress-1>", self.slide)
-            b.bind("<B1-Motion>", self.slide)
-            b.bind("<ButtonRelease-1>", lambda e: self.point(0))
-        for c in range(3):
-            self.root.columnconfigure(c, weight=1)
+        self.locked = self.pushing = False    # 홀드 걸림, 전원 스위치를 밀고 있음
         self.release = {}                     # 키 반복은 뗌과 누름을 번갈아 보내므로 뗌을 잠깐 미룬다
+        self.keys = set()                     # 눌려 있는 키
         self.root.bind("<KeyPress>", self.key_down)
         self.root.bind("<KeyRelease>", self.key_up)
         self.root.protocol("WM_DELETE_WINDOW", self.close)
@@ -209,7 +260,7 @@ class App:
         self.choice.set(self.name)            # 실제로 바뀔 때까지는 지금 것을 표시한다
         if self.busy or name == self.name:
             return
-        if self.power_off() < 0:
+        if self.m and self.power_off() < 0:
             messagebox.showwarning("YP-T10", "기기에서 바뀐 내용을 사용자 폴더에 반영하지 못해 UI를 바꾸지 않았습니다.")
             self.power_on()
             self.tick()
@@ -255,6 +306,8 @@ class App:
         self.m = T10(os.path.join(where, "rom") if where else self.rom)
         self.m.attach(self.store)
         self.held = self.finger = 0
+        self.locked = self.pushing = False    # 홀드가 걸린 채로 켜면 펌웨어가 스스로 끈다
+        self.look()
         t = time.time()
         L.t10_set_clock(self.m.m, int(t) + time.localtime(t).tm_gmtoff)
         for port, bit in ((1, 28), (1, 27), (0, 20)):
@@ -277,33 +330,60 @@ class App:
         self.m = None
         return n
 
+    def look(self):
+        self.face.state(self.held, "switch_power" if self.pushing else "switch_hold" if self.locked else "switch", self.m is not None)
+
     def touch(self, bit, down):
-        if not self.m:
+        """버튼이나 스위치 하나를 누르거나 뗀다."""
+        if self.busy:
             return
-        self.held = self.held | bit if down else self.held & ~bit
-        L.t10_touch(self.m.m, self.held)
+        if bit == POWER:
+            if down and not self.m:
+                self.power_on()               # 켤 때는 tick이 전원 스위치를 1.2초 눌러 준다
+                self.tick()
+            elif self.m and self.stopped is None and not self.power_held:
+                L.t10_pin(self.m.m, 1, 28, int(down))
+            self.pushing = down
+        elif bit == HOLD:
+            if down and self.m:
+                self.locked = not self.locked
+                L.t10_pin(self.m.m, 1, 27, int(not self.locked))
+        elif self.m:
+            self.held = self.held | bit if down else self.held & ~bit
+            L.t10_touch(self.m.m, self.held)
+        self.look()
+
+    def press(self, e):
+        self.point(self.face.button(e.x, e.y))
 
     def slide(self, e):
-        """손가락처럼 지나가는 버튼으로 옮겨 간다. 버튼 사이의 빈 곳에서는 뗀 것으로 본다."""
-        self.point(self.pad.get(self.root.winfo_containing(e.x_root, e.y_root), 0))
+        """손가락처럼 지나가는 버튼으로 옮겨 간다. 버튼이 아닌 곳에서는 뗀 것으로 본다. 스위치는 뗄 때까지 잡고 있다."""
+        bit = self.face.button(e.x, e.y)
+        if self.finger not in (POWER, HOLD):
+            self.point(0 if bit in (POWER, HOLD) else bit)
 
     def point(self, bit):
-        if self.m and bit != self.finger:
+        if bit != self.finger:
             old, self.finger = self.finger, bit
-            self.held = self.held & ~old | bit
-            L.t10_touch(self.m.m, self.held)
+            if old:
+                self.touch(old, False)
+            if bit:
+                self.touch(bit, True)
+                self.finger = bit             # 전원을 켜면 초기화되므로 다시 적는다
 
     def key_down(self, e):
         bit = KEYS.get(e.keysym)
         if bit:
             if bit in self.release:
                 self.root.after_cancel(self.release.pop(bit))
-            self.touch(bit, True)
+            elif bit not in self.keys:
+                self.keys.add(bit)
+                self.touch(bit, True)
 
     def key_up(self, e):
         bit = KEYS.get(e.keysym)
         if bit:
-            self.release[bit] = self.root.after(30, lambda: (self.release.pop(bit, None), self.touch(bit, False)))
+            self.release[bit] = self.root.after(30, lambda: (self.release.pop(bit, None), self.keys.discard(bit), self.touch(bit, False)))
 
     def tick(self):
         if self.stopped:
@@ -327,17 +407,21 @@ class App:
         if self.power_held and self.done > 1.2:
             L.t10_pin(self.m.m, 1, 28, 0)
             self.power_held = False
+        elif not self.power_held and self.done > 3 and not L.t10_reg(self.m.m, 0xF005A020) & 4:         # 펌웨어가 전원 유지(PWR_ON)를 놓음
+            n = self.power_off()
+            self.root.title(self.label() + (" - 꺼짐" if n >= 0 else f" - 꺼짐 (사용자 폴더에 반영 실패 {n})"))
+            self.look()
+            return
         im = compose(self.m)
         if im:
-            self.photo = ImageTk.PhotoImage(im.resize((im.width * self.scale, im.height * self.scale), Image.NEAREST))
-            self.view.config(image=self.photo)
+            self.face.draw(im)
         wait = STEP - (time.perf_counter() - t0)
         self.timer = self.root.after(max(1, int(wait * 1000)), self.tick)
 
     def close(self):
         if self.busy:                         # 설치는 몇 초면 끝난다
             return
-        n = self.power_off()
+        n = self.power_off() if self.m else 0
         if self.sound:
             self.sound.close()
         print("사용자 폴더에 반영한 변경:", n if n >= 0 else f"실패 ({n}). 다음에 켤 때 다시 시도하려면 data 폴더를 그대로 두세요")
@@ -348,7 +432,7 @@ if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser()
     ap.add_argument("-d", default=os.path.join(ROOT, "data"))
-    ap.add_argument("-x", type=int, default=2)
+    ap.add_argument("-x", type=float, choices=(1, 1.25, 1.5, 2, 3, 4), help="크기. 안 쓰면 모니터에 들어가는 가장 큰 것")
     ap.add_argument("-r", help="펌웨어 (T10.ROM 또는 T10J.ROM). 지정하면 전에 고른 버전/UI 대신 이것으로 켠다")
     ap.add_argument("-m", action="store_true", help="소리 끄기")
     ap.add_argument("-M", action="store_true", help="마이크 쓰지 않기")

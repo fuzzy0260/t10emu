@@ -38,6 +38,7 @@ python core\test\viewer_check.py
 python core\test\record_check.py
 python core\test\video_check.py
 python core\test\select_check.py
+python core\test\face_check.py
 python core\test\official_check.py
 ```
 
@@ -54,7 +55,9 @@ python tools\boot.py -t 3 -q -d data -s 2.9
 python tools\play.py
 ```
 
-방향키, Enter(확인), Backspace(뒤로), M(메뉴)을 쓰거나 창 아래 버튼을 마우스로 누릅니다. 버튼을 누른 채 끌면 손가락을 미끄러뜨린 것처럼 다음 버튼으로 옮겨 갑니다. 기기에서 녹음하는 동안에만 PC의 기본 마이크를 열며, `-M`을 붙이면 마이크를 쓰지 않습니다.
+창에 실물 모양의 기기가 나옵니다. 방향키, Enter(확인), Backspace(뒤로), M(메뉴)을 쓰거나 그림의 버튼을 마우스로 누릅니다. 크기는 모니터에 맞춰 고르며 `-x 1`, `-x 1.5`처럼 정할 수도 있습니다.
+
+오른쪽 옆 스위치도 동작합니다. 아래쪽(P)을 3초쯤 누르고 있으면 꺼지고, 다시 누르면 켜집니다. 위쪽(H)을 누르면 홀드가 걸리거나 풀립니다. 버튼을 누른 채 끌면 손가락을 미끄러뜨린 것처럼 다음 버튼으로 옮겨 갑니다. 기기에서 녹음하는 동안에만 PC의 기본 마이크를 열며, `-M`을 붙이면 마이크를 쓰지 않습니다.
 
 동영상은 `.svi`(320x240 이하 MPEG-4 Simple Profile + MP3를 담은 AVI)만 재생됩니다. 재생 중에는 기기를 눕혀 보는 방향으로 나옵니다.
 
@@ -75,6 +78,7 @@ python tools\play.py
 - `core/t10m4v.c`: MPEG-4 Simple Profile 디코더. 보조 CPU(ARM946)와 동영상 가속기가 하던 일을 대신합니다 (NOTES.md 2-11)
 - `core/t10bt.c`: 블루투스 칩의 명령 응답만 흉내 내는 모델
 - `NOTES.md`: 하드웨어, 펌웨어 형식, 위험 요소, 출처
+- `design/`: 기기 그림 에셋과 그리는 코드
 - `tools/play.py`: 창에서 조작하기
 - `tools/firmware.py`: 공식 zip에서 버전과 UI를 찾아 설치하기 (창의 "버전/UI" 메뉴가 사용)
 - `tools/skin.py`: 사용자 파일까지 따로 쓰는 별도 폴더에 UI를 준비하기 (`firmware/samsung/`에 공식 zip 필요, 출처는 NOTES.md S12, S13)
