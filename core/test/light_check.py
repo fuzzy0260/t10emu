@@ -6,7 +6,8 @@ import sys
 import tempfile
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
-sys.path.insert(0, os.path.join(ROOT, "core"))
+sys.path[:0] = [os.path.join(ROOT, "core"), os.path.join(ROOT, "tools")]
+from screen import compose
 from t10c import L, T10, TPS
 from t10store import Storage
 
@@ -53,6 +54,23 @@ def session(src, script):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def top(m, press):
+    """목록의 첫 줄로 옮긴다. 기기는 마지막으로 고른 줄을 기억한다."""
+    for _ in range(8):
+        r, g, b = compose(m).convert("RGB").getpixel((200, 60))
+        if r > 180 and g < 60 and b < 80:
+            break
+        press(DOWN)
+
+
+def display(m, press):
+    """메인 메뉴에서 설정 > 화면 설정"""
+    press(LEFT, OK)
+    top(m, press)
+    press(DOWN, DOWN, OK)
+    top(m, press)
+
+
 def start(m, run):
     run(1.2)
     L.t10_pin(m.m, 1, 28, 0)
@@ -69,7 +87,8 @@ def brightness(m, run, press):
     L.t10_pin(m.m, 1, 28, 0)
     run(5.9)
     check("버튼 불이 서서히 켜짐", seen == sorted(seen) and seen[0] == 0 and seen[-1] == FULL and len(set(seen)) > 5, f"{len(set(seen))}단계")
-    press(LEFT, OK, DOWN, DOWN, OK, DOWN, OK)          # 설정 > 화면 설정 > 밝기 조절 (처음 값 5)
+    display(m, press)
+    press(DOWN, OK)                                    # 밝기 조절
     got = [L.t10_backlight(m.m)]
     for bit in (UP, DOWN):
         for _ in range(10):
@@ -78,12 +97,13 @@ def brightness(m, run, press):
                 got.append(L.t10_backlight(m.m))
     # 데이터시트의 30mA 눈금: 10단계가 26.7mA, 0단계가 8.55mA
     table = [8550, 9450, 10500, 11850, 13350, 15300, 16650, 19050, 21450, 23850, 26700]
-    check("밝기 조절이 백라이트 전류로 나타남", got == table[5:] + table[-2::-1], f"{got[0]} -> {max(got)} -> {got[-1]} uA")
+    check("밝기 조절이 백라이트 전류로 나타남", got[0] in table and got == table[table.index(got[0]):] + table[-2::-1], f"{got[0]} -> {max(got)} -> {got[-1]} uA")
 
 
 def screen_off(m, run, press):
     start(m, run)
-    press(LEFT, OK, DOWN, DOWN, OK, OK, UP, UP, OK)    # 설정 > 화면 설정 > 화면 꺼짐 > 15초
+    display(m, press)
+    press(OK, UP, UP, OK)                              # 화면 꺼짐 > 15초 (지금 값이 처음 값인 1분이라고 본다)
     on = L.t10_backlight(m.m)
     run(11)
     keys = L.t10_light(m.m, OK), L.t10_backlight(m.m)

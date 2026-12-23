@@ -277,6 +277,26 @@ class App:
     def label(self):
         return "YP-T10" + (" - " + " ".join(firmware.split(self.name)).strip() if self.name else "")
 
+    def caption(self):
+        """창 제목. 곡이 있으면 '▶ 가수 - 곡명   0:12 / 3:45 (-3:33)   2/6'"""
+        t = self.m.track() if self.m else None
+        if not t:
+            return self.label()
+
+        def clock(ms):
+            s = ms // 1000
+            return f"{s // 3600}:{s // 60 % 60:02d}:{s % 60:02d}" if s >= 3600 else f"{s // 60}:{s % 60:02d}"
+
+        name = " - ".join(x for x in (t.text("artist"), t.text("title") or os.path.splitext(t.text("file"))[0]) if x)
+        name = name if len(name) <= 60 else name[:59] + "…"
+        left = max(0, t.total_ms // 1000 - t.elapsed_ms // 1000) * 1000
+        return (f"{'▶' if t.state == t.PLAYING else 'Ⅱ'} {name}   {clock(t.elapsed_ms)} / {clock(t.total_ms)} (-{clock(left)})"
+                f"   {t.index}/{t.count}   {self.label()}")
+
+    def retitle(self, text):
+        if text != self.root.title():
+            self.root.title(text)
+
     def picked(self):
         self.choose(self.choice.get())
 
@@ -444,6 +464,8 @@ class App:
             return
         if self.glow() != self.lights:
             self.look()
+        if self.stopped is None:
+            self.retitle(self.caption())
         im = compose(self.m) or Image.new("RGB", (240, 320))           # LCD가 꺼져 있으면 검은 화면
         self.face.draw(im, L.t10_backlight(self.m.m))
         wait = STEP - (time.perf_counter() - t0)

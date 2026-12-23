@@ -64,6 +64,10 @@ def main():
         settings = press(LEFT)
         check("왼쪽: 메뉴 항목이 바뀜", rows(music, settings, title) > 0.3)
         lst = press(OK)
+        for _ in range(8):                    # 기기는 마지막으로 고른 줄을 기억한다. 첫 줄로 옮겨 놓고 시작한다
+            if red(lst, 60):
+                break
+            lst = press(DOWN, 1.0)
         check("확인: 설정 목록, 첫 줄 선택", red(lst, 60) and not red(lst, 89))
         down = press(DOWN, 1.0)
         check("아래: 둘째 줄 선택", red(down, 89) and not red(down, 60))

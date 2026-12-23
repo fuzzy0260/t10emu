@@ -511,6 +511,7 @@ static uint32_t rd32(t10 *m, uint32_t pa, int *modelled)
     case 0xF0055008: { uint32_t v = m->thre && (m->ier & 2) ? 2 : 1; if (v == 2) { m->thre = 0; uart_irq(m); } return v; }   /* IIR: reading it acknowledges */
     case 0xF0055014: return m->txend ? 0 : 0x60;                       /* LSR: transmitter empty */
     case 0xF0055018: return 0x10;                                     /* MSR: CTS */
+    case 0xF0056014: return 0x60;                                     /* UART1 (log on the 24-pin connector) LSR: transmitter empty */
     case 0xF3002028: case 0xF300202C: case 0xF3002030: case 0xF3002034: case 0xF3002038: case 0xF300203C: case 0xF3002040:
         return rtc_read(m, (int)(pa - 0xF3002028) >> 2);
     case 0xF4000044: return 1u | (uint32_t)m->sub.nreply << 20;       /* mailbox: room to send, words received */

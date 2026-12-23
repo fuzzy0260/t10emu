@@ -10,13 +10,24 @@ TPS = 96_000_000
 DISK = C.CFUNCTYPE(C.c_int, C.c_void_p, C.c_int, C.c_int, C.c_uint32, C.c_uint32, C.c_void_p)
 TRACE = C.CFUNCTYPE(None, C.c_void_p, C.c_int, C.c_uint32, C.c_uint32, C.c_uint32, C.c_uint64)
 
+
+class Track(C.Structure):
+    """t10track.h의 t10track. 이름은 bytes(UTF-8)이므로 text()로 읽는다."""
+    _fields_ = [(n, C.c_uint32) for n in ("state", "elapsed_ms", "total_ms", "index", "count", "rate", "kbps")] + \
+               [(n, C.c_char * 768) for n in ("title", "artist", "album", "file")]
+    PLAYING, PAUSED = 1, 3
+
+    def text(self, name):
+        return getattr(self, name).decode("utf-8", "replace")
+
+
 L = C.CDLL(os.path.join(HERE, "build", "t10core.dll"))
 P, U, Q, I = C.c_void_p, C.c_uint32, C.c_uint64, C.c_int
 for name, res, args in (
     ("t10_new", P, [C.c_char_p, U]), ("t10_free", None, [P]), ("t10_cpu", P, [P]), ("t10_firmware", C.c_char_p, [P]), ("t10_set_trace", None, [P, TRACE, P]),
     ("t10_run", I, [P, Q]), ("t10_ticks", Q, [P]), ("t10_read", I, [P, U, P, U]), ("t10_write", I, [P, U, C.c_char_p, U]),
     ("t10_reg", U, [P, U]), ("t10_set_reg", None, [P, U, U]), ("t10_irq_count", U, [P, I]),
-    ("t10_set_disk", None, [P, DISK, P, U]), ("t10_touch", None, [P, U]), ("t10_lights", U, [P]), ("t10_light", I, [P, U]), ("t10_backlight", I, [P]), ("t10_audio", U, [P, P, U]), ("t10_audio_hz", U, [P]), ("t10_recording", I, [P]), ("t10_mic", None, [P, P, U]), ("t10_volume", I, [P, I]), ("t10_set_clock", None, [P, C.c_int64]), ("t10_clock", C.c_int64, [P]), ("t10_watch", None, [P, U]), ("t10_adc", None, [P, I, I]), ("t10_pin", None, [P, I, I, I]),
+    ("t10_set_disk", None, [P, DISK, P, U]), ("t10_touch", None, [P, U]), ("t10_lights", U, [P]), ("t10_light", I, [P, U]), ("t10_backlight", I, [P]), ("t10_audio", U, [P, P, U]), ("t10_audio_hz", U, [P]), ("t10_recording", I, [P]), ("t10_mic", None, [P, P, U]), ("t10_volume", I, [P, I]), ("t10_set_clock", None, [P, C.c_int64]), ("t10_clock", C.c_int64, [P]), ("t10_watch", None, [P, U]), ("t10_track", I, [P, P]), ("t10_adc", None, [P, I, I]), ("t10_pin", None, [P, I, I, I]),
     ("u5_get_reg", U, [P, I]), ("u5_set_reg", None, [P, I, U]), ("u5_get_cpsr", U, [P]), ("u5_get_spsr", U, [P]),
     ("u5_bus_addr", U, [P]), ("u5_exc_count", U, [P, I]), ("u5_set_stop_pc", None, [P, U]), ("u5_get_cp15", U, [P, I, I, I]),
     ("u5_run", I, [P, Q]), ("u5_branch", None, [P, U]),
@@ -40,6 +51,11 @@ class T10:
             raise ValueError("주소를 모르는 펌웨어 버전이라 저장장치를 붙일 수 없습니다 (NOTES.md 2-10)")
         self._disk = DISK(store.request)
         L.t10_set_disk(self.m, self._disk, None, store.sectors)
+
+    def track(self):
+        """재생 중이거나 일시정지한 곡(Track). 없으면 None"""
+        t = Track()
+        return t if L.t10_track(self.m, C.byref(t)) else None
 
     def run(self, ticks):
         return STOP[L.t10_run(self.m, int(ticks))]
