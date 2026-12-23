@@ -1,0 +1,28 @@
+/* t10mach - Telechips TCC7801 machine model for the Samsung YP-T10.
+ * Time: one instruction = one tick, T10_TPS ticks per emulated second. */
+#ifndef T10MACH_H
+#define T10MACH_H
+#include "u5cpu.h"
+
+#define T10_TPS 96000000u
+
+typedef struct t10 t10;
+/* kind: 'R' or 'W' = first access to an unmodelled register from this address,
+ *       'X' = bus error, 'H' = watch point (t10_watch) */
+typedef void (*t10_trace_fn)(void *ud, int kind, uint32_t addr, uint32_t val, uint32_t pc, uint64_t tick);
+
+U5API t10     *t10_new(const uint8_t *rom, uint32_t size);
+U5API void     t10_free(t10 *m);
+U5API u5cpu   *t10_cpu(t10 *m);
+U5API void     t10_set_trace(t10 *m, t10_trace_fn fn, void *ud);
+U5API int      t10_run(t10 *m, uint64_t ticks);           /* returns the U5_STOP_* reason */
+U5API uint64_t t10_ticks(const t10 *m);                    /* includes time skipped while idle */
+U5API int      t10_read(t10 *m, uint32_t pa, void *dst, uint32_t n);
+U5API int      t10_write(t10 *m, uint32_t pa, const void *src, uint32_t n);
+U5API uint32_t t10_reg(t10 *m, uint32_t pa);               /* last value of a register, no side effects */
+U5API void     t10_set_reg(t10 *m, uint32_t pa, uint32_t v);
+U5API void     t10_watch(t10 *m, uint32_t pc);             /* trace 'H' (val = r0) each time pc is reached */
+U5API void     t10_pin(t10 *m, int port, int bit, int level);  /* outside level of a GPIO pin; port 0 = A */
+U5API void     t10_adc(t10 *m, int ch, int value);         /* ADC input level, 0..1023; channel 0 = battery */
+U5API uint32_t t10_irq_count(const t10 *m, int n);
+#endif
