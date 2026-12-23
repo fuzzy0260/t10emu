@@ -5,7 +5,7 @@
 오른쪽 옆 스위치: 아래쪽을 3초쯤 누르면(P) 꺼지고 다시 누르면 켜진다. 위쪽을 누르면(H) 홀드가 걸리고 풀린다.
 위쪽 "버전/UI" 메뉴에서 삼성이 배포한 버전과 UI를 골라 바꾼다(firmware/samsung/에 공식 zip 필요). 고른 것은 다음에도 쓴다.
 기기가 음성 녹음을 하는 동안에만 PC의 기본 마이크를 연다(-M이면 쓰지 않고 무음으로 녹음).
-소리는 sounddevice가 설치되어 있으면 나온다(-m이면 끔). 창을 닫으면 기기에서 바뀐 내용을 사용자 폴더에 반영한다."""
+소리는 sounddevice가 설치되어 있으면 나온다(-m이면 끔). 크기는 기기 음량을 따르고, "소리" 메뉴의 "최고 볼륨 고정"을 켜면 항상 원음 크기다. 창을 닫으면 기기에서 바뀐 내용을 사용자 폴더에 반영한다."""
 import argparse
 import collections
 import json
@@ -37,7 +37,6 @@ BRIGHTEST = 26700                             # 밝기 조절 10단계의 백라
 KEY_FULL = 16 << 8                            # 펌웨어가 버튼 불에 주는 보통 밝기
 KEY_STEPS = 16                                # 버튼 불의 밝기를 나누는 단계 수
 GAMMA = 1 / 2.2                               # 빛의 양을 화면 픽셀 값으로 바꾸는 지수
-FULL_DB = -3                                  # 기기에서 음량을 끝까지 올렸을 때의 코덱 값. PC에서는 이것을 원음 크기로 본다
 
 
 class Sound:
@@ -82,7 +81,7 @@ class Sound:
 
     def pump(self, m):
         """새 샘플을 옮기고, 목표보다 많이(+) 또는 적게(-) 쌓인 시간을 초로 돌려준다. 소리가 없으면 0."""
-        n = L.t10_audio(m.m, self.buf.ctypes.data, len(self.buf))
+        n = L.t10_play(m.m, self.buf.ctypes.data, len(self.buf))
         if not n:
             if self.rate:
                 self.out[self.rate][3] = False         # 재생이 끝난 것이므로 바닥나도 끊김이 아니다
@@ -96,9 +95,7 @@ class Sound:
             pad = int(self.AHEAD * self.rate)
             line[1].append(np.zeros((pad, 2), np.int16))
             line[2] += pad
-        db = [L.t10_volume(m.m, c) for c in (0, 1)]
-        gain = np.array([10 ** (min(v - FULL_DB, 0) / 20) for v in db], np.float32)
-        line[1].append((self.buf[:n] * gain).astype(np.int16))
+        line[1].append(self.buf[:n].copy())
         line[2] += n
         line[3] = True
         return line[2] / self.rate - self.AHEAD
@@ -247,6 +244,8 @@ class App:
         self.m = None
         self.names = firmware.names()
         self.choice = tk.StringVar()
+        self.loud_memo = os.path.join(data, "full_volume.txt")
+        self.loud = tk.BooleanVar(value=os.path.exists(self.loud_memo) and open(self.loud_memo).read().strip() == "1")
         self.menu()
         if remember and os.path.exists(self.memo):
             saved = open(self.memo, encoding="utf-8").read().strip()
@@ -272,7 +271,17 @@ class App:
                 top.add_radiobutton(label=version, variable=self.choice, value=n, command=self.picked)
         if not self.names:
             top.add_command(label="firmware/samsung/에 공식 zip이 없습니다", state="disabled")
+        snd = tk.Menu(bar, tearoff=False)
+        bar.add_cascade(label="소리", menu=snd)
+        snd.add_checkbutton(label="최고 볼륨 고정 (기기 음량 무시)", variable=self.loud, command=self.set_loud)
         self.root.config(menu=bar)
+
+    def set_loud(self):
+        """켜면 기기 음량과 상관없이 원음 크기로 낸다. 끄면 기기 음량(코덱 값)을 따른다. 다음에 켤 때도 그대로다."""
+        with open(self.loud_memo, "w") as f:
+            f.write(str(int(self.loud.get())))
+        if self.m:
+            L.t10_set_full_volume(self.m.m, int(self.loud.get()))
 
     def label(self):
         return "YP-T10" + (" - " + " ".join(firmware.split(self.name)).strip() if self.name else "")
@@ -350,6 +359,7 @@ class App:
         self.store = Storage(self.data, hidden=where and os.path.join(where, "hidden.img"))
         self.m = T10(os.path.join(where, "rom") if where else self.rom)
         self.m.attach(self.store)
+        L.t10_set_full_volume(self.m.m, int(self.loud.get()))
         self.held = self.finger = 0
         self.locked = self.pushing = False    # 홀드가 걸린 채로 켜면 펌웨어가 스스로 끈다
         self.look()

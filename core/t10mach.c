@@ -5,6 +5,7 @@
 #include "t10vc1.h"
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 
 #define SDRAM_SIZE 0x2000000u
 #define NTIMER 6
@@ -36,6 +37,7 @@ struct t10 {
     uint32_t dmapos; uint64_t dmanext;      /* GDMA channel 0 -> I2S: read position in the buffer, end of the current block */
     struct { uint8_t scl, sda, on, shift, byte[3]; int bit, n; uint8_t reg[256]; } wm;      /* codec on the I2C bus of port A */
     int16_t *mic; uint32_t micw, micr;      /* microphone samples waiting to be recorded: same kind of ring */
+    int full_volume, gain_set; float gain[2];                       /* t10_play: ignore the volume; gain reached so far */
     int16_t *pcm; uint32_t pcmw, pcmr;      /* samples sent to the codec: ring of PCM_FRAMES stereo frames, counters */
     struct { t10m4v *m4v; t10vc1 *vc1; uint32_t base, tx, cmd, reply[8]; int ntx, nreply; uint64_t due; } sub;      /* second CPU: mailbox and what runs in its place */
     uint32_t watch[64]; int nwatch;
@@ -589,10 +591,25 @@ static void wr32(t10 *m, uint32_t pa, uint32_t v)
 }
 
 /* ---- codec: write-only I2C slave on port A (SCL bit 0, SDA bit 1), address 0x34, register and value one byte each ---- */
+uint32_t t10_codec(const t10 *m, uint32_t reg) { return m->wm.reg[reg & 255]; }
 int t10_volume(const t10 *m, int ch)         /* headphone gain in dB; T10_MUTE = silent. Layout as in Wolfson's WM898x [guess] */
 {
     uint8_t v = m->wm.reg[ch ? 0x6F : 0x6D];
     return (v & 0x40) || !(v & 0x3F) || (m->wm.reg[0x14] & 0x40) ? T10_MUTE : (v & 0x3F) - 57;
+}
+void t10_set_full_volume(t10 *m, int on) { m->full_volume = on != 0; }
+uint32_t t10_play(t10 *m, int16_t *dst, uint32_t frames)
+{
+    uint32_t n = t10_audio(m, dst, frames), ramp = n < 128 ? n : 128;
+    for (int c = 0; c < 2 && n; c++) {
+        int db = m->full_volume ? (m->wm.reg[0x14] & 0x40 ? T10_MUTE : T10_LOUDEST) : t10_volume(m, c);
+        float to = db == T10_MUTE ? 0.f : db >= T10_LOUDEST ? 1.f : powf(10.f, (db - T10_LOUDEST) / 20.f), from = m->gain_set ? m->gain[c] : to;
+        for (uint32_t i = 0; i < n; i++)                /* short ramp: a volume step must not click */
+            dst[i * 2 + c] = (int16_t)floorf(dst[i * 2 + c] * (i < ramp ? from + (to - from) * (float)(i + 1) / (float)ramp : to) + .5f);
+        m->gain[c] = to;
+    }
+    if (n) m->gain_set = 1;
+    return n;
 }
 static void wm_pins(t10 *m)
 {

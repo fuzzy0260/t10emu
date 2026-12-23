@@ -33,7 +33,12 @@ U5API uint32_t t10_audio_hz(t10 *m);                        /* current sample ra
 /* microphone: while t10_recording is non-zero the player takes stereo frames at t10_audio_hz; silence if t10_mic does not keep up */
 U5API int      t10_recording(t10 *m);
 U5API void     t10_mic(t10 *m, const int16_t *src, uint32_t frames);
-enum { T10_MUTE = -1000 };
+enum { T10_MUTE = -1000, T10_LOUDEST = -3 };                /* T10_LOUDEST: what the firmware sets at its highest volume */
+/* t10_audio with the player's volume applied; its highest volume leaves the samples as they are. With full volume on, the volume
+ * setting is ignored (also 0), but the silence of a stopped or paused player is kept. */
+U5API uint32_t t10_play(t10 *m, int16_t *dst, uint32_t frames);
+U5API void     t10_set_full_volume(t10 *m, int on);
+U5API uint32_t t10_codec(const t10 *m, uint32_t reg);        /* last value written to a codec register */
 U5API int      t10_volume(const t10 *m, int channel);       /* the codec's gain in dB, not applied to the samples above; T10_MUTE = silent */
 U5API void     t10_touch(t10 *m, uint32_t buttons);
 U5API int      t10_backlight(t10 *m);     /* LCD backlight current in microamperes per LED, 0 = off; the brightness menu gives 8550..26700 */

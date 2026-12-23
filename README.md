@@ -7,7 +7,7 @@ Samsung YP-T10 MP3 플레이어(Telechips **TCC7801**, 320×240 LCD)를 소프�
 
 ## 현재 상태 (2026-12-23)
 
-**창에서 메뉴를 조작하고 음악을 소리로 들을 수 있습니다.** V3.06 펌웨어가 PC 폴더를 드라이브로 읽고, `T10.RSC`를 스스로 설치합니다. 재생 화면에서 M을 누르면 DNSe 음장과 재생 속도 메뉴가 열립니다. 재생 중에는 창 제목에 가수, 곡명, 재생 시간, 순번이 나옵니다.
+**창에서 메뉴를 조작하고 음악을 소리로 들을 수 있습니다.** V3.06 펌웨어가 PC 폴더를 드라이브로 읽고, `T10.RSC`를 스스로 설치합니다. 재생 화면에서 M을 누르면 DNSe 음장과 재생 속도 메뉴가 열립니다. 재생 중에는 창 제목에 가수, 곡명, 재생 시간, 순번이 나옵니다. 소리 크기는 기기 음량을 따르고, "소리" 메뉴의 "최고 볼륨 고정"을 켜면 기기 음량과 상관없이 원음 크기로 나옵니다(처음에는 꺼져 있음).
 
 | 단계 | 상태 |
 |---|---|
@@ -36,6 +36,7 @@ python core\test\play_check.py
 python core\test\format_check.py
 python core\test\rate_check.py
 python core\test\track_check.py
+python core\test\volume_check.py
 python core\test\viewer_check.py
 python core\test\record_check.py
 python core\test\video_check.py
