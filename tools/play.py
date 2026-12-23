@@ -1,7 +1,8 @@
 """T10을 창에서 켠다. 처음이면 data/user/에 T10.RSC를 넣고 한 번 켜서 설치한다(README 참고).
 사용법: python tools/play.py [-d data] [-x 2] [-r T10.ROM]
 
-방향키 = 상하좌우, Enter = 확인, Backspace = 뒤로, M = 메뉴(재생 화면에서 DNSe 등). 화면 아래 버튼을 마우스로 눌러도 된다.
+방향키 = 상하좌우, Enter = 확인, Backspace = 뒤로, M = 메뉴(재생 화면에서 DNSe 등). 화면 아래 터치 패드를 마우스로 누르거나 끌어도 된다.
+기기가 음성 녹음을 하는 동안에만 PC의 기본 마이크를 연다(-M이면 쓰지 않고 무음으로 녹음).
 소리는 sounddevice가 설치되어 있으면 나온다(-m이면 끔). 창을 닫으면 기기에서 바뀐 내용을 사용자 폴더에 반영한다."""
 import argparse
 import collections
@@ -95,19 +96,62 @@ class Sound:
             line[0].close()
 
 
+class Mic:
+    """기기가 녹음하는 동안만 PC 마이크를 열어 샘플을 넘긴다."""
+    def __init__(self, sd):
+        self.sd = sd
+        self.line = None
+        self.failed = False                   # 이번 녹음에서 열지 못했음
+
+    def pump(self, m):
+        if not L.t10_recording(m.m):
+            self.close()
+            self.failed = False
+            return
+        if self.line is None and not self.failed:
+            self.blocks = collections.deque()
+            rate = min(RATES, key=lambda r: abs(r - L.t10_audio_hz(m.m)))
+            try:
+                self.line = self.sd.InputStream(samplerate=rate, channels=1, dtype="int16", latency=0.05,
+                                                callback=lambda data, frames, t, status: self.blocks.append(data.copy()))
+                self.line.start()
+            except Exception as e:            # 마이크가 없거나 Windows가 막음
+                print("마이크를 열 수 없어 무음으로 녹음합니다:", e)
+                self.line = None
+                self.failed = True
+                return
+            self.give(m, np.zeros((rate // 10, 1), np.int16))         # 끊기지 않도록 조금 쌓아 둔다
+        while self.line and self.blocks:
+            self.give(m, self.blocks.popleft())
+
+    def give(self, m, mono):
+        both = np.repeat(mono, 2, axis=1)
+        L.t10_mic(m.m, both.ctypes.data, len(both))
+
+    def close(self):
+        if self.line:
+            self.line.close()
+            self.line = None
+
+
 class App:
-    def __init__(self, data, scale, sound=None, rom=ROM):
+    def __init__(self, data, scale, sound=None, rom=ROM, mic=None):
         self.sound = sound
+        self.mic = mic
         self.root = tk.Tk()
         self.root.title("YP-T10")
         self.scale = scale
         self.view = tk.Label(self.root, bg="black", bd=0)
         self.view.grid(row=0, column=0, columnspan=3)
+        self.pad = {}                         # 위젯 -> 버튼
+        self.finger = 0                       # 마우스가 누르고 있는 버튼
         for text, bit, r, c in PAD:
             b = tk.Label(self.root, text=text, relief="raised", padx=8, pady=8)
             b.grid(row=r + 1, column=c, sticky="nsew")
-            b.bind("<ButtonPress-1>", lambda e, bit=bit: self.touch(bit, True))
-            b.bind("<ButtonRelease-1>", lambda e, bit=bit: self.touch(bit, False))
+            self.pad[b] = bit
+            b.bind("<ButtonPress-1>", self.slide)
+            b.bind("<B1-Motion>", self.slide)
+            b.bind("<ButtonRelease-1>", lambda e: self.point(0))
         for c in range(3):
             self.root.columnconfigure(c, weight=1)
         self.release = {}                     # 키 반복은 뗌과 누름을 번갈아 보내므로 뗌을 잠깐 미룬다
@@ -131,6 +175,16 @@ class App:
         self.held = self.held | bit if down else self.held & ~bit
         L.t10_touch(self.m.m, self.held)
 
+    def slide(self, e):
+        """손가락처럼 지나가는 버튼으로 옮겨 간다. 버튼 사이의 빈 곳에서는 뗀 것으로 본다."""
+        self.point(self.pad.get(self.root.winfo_containing(e.x_root, e.y_root), 0))
+
+    def point(self, bit):
+        if bit != self.finger:
+            old, self.finger = self.finger, bit
+            self.held = self.held & ~old | bit
+            L.t10_touch(self.m.m, self.held)
+
     def key_down(self, e):
         bit = KEYS.get(e.keysym)
         if bit:
@@ -150,6 +204,8 @@ class App:
         behind = t0 - self.start - self.done
         if behind > 0.25:                     # PC가 느리면 따라잡지 않고 늦춘다
             self.start += behind - STEP
+        if self.mic:
+            self.mic.pump(self.m)
         while self.done < time.perf_counter() - self.start and time.perf_counter() - t0 < 0.1:
             why = self.m.run(STEP / 2 * TPS)
             self.done += STEP / 2
@@ -174,6 +230,8 @@ class App:
         self.stopped = "closed"
         if self.sound:
             self.sound.close()
+        if self.mic:
+            self.mic.close()
         n = self.store.close()
         print("사용자 폴더에 반영한 변경:", n if n >= 0 else f"실패 ({n}). 다음에 켤 때 다시 시도하려면 data 폴더를 그대로 두세요")
         self.root.destroy()
@@ -186,14 +244,16 @@ if __name__ == "__main__":
     ap.add_argument("-x", type=int, default=2)
     ap.add_argument("-r", default=ROM, help="펌웨어 (T10.ROM 또는 T10J.ROM)")
     ap.add_argument("-m", action="store_true", help="소리 끄기")
+    ap.add_argument("-M", action="store_true", help="마이크 쓰지 않기")
     a = ap.parse_args()
-    snd = None
-    if not a.m:
+    snd = mic = None
+    if not a.m or not a.M:
         try:
             import sounddevice
-            snd = Sound(sounddevice)
+            mic = None if a.M else Mic(sounddevice)
+            snd = None if a.m else Sound(sounddevice)
         except (ImportError, OSError) as e:
             print("소리 없이 켭니다:", e)
-    app = App(a.d, a.x, snd, a.r)
+    app = App(a.d, a.x, snd, a.r, mic)
     app.tick()
     app.root.mainloop()

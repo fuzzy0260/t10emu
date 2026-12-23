@@ -20,7 +20,8 @@ Samsung YP-T10 MP3 플레이어(Telechips **TCC7801**, 320×240 LCD)를 소프�
 | 6. 음악 재생 | 완료: MP3, MP2, WMA, OGG, AAC, M4A와 DNSe 음장 |
 | 7. 사진, 텍스트 | 완료 |
 | 7-1. 게임, V3.03~V3.07, UI 10종 | 완료 |
-| 8. 동영상 | 시작 전 |
+| 8. 음성 녹음 | 완료: PC 마이크 입력, MP3로 저장 |
+| 9. 동영상 | SVI(MPEG-4 + MP3) 완료, WMV는 아직 안 됨 |
 
 ## 실행
 
@@ -34,6 +35,8 @@ python core\test\touch_check.py
 python core\test\play_check.py
 python core\test\format_check.py
 python core\test\viewer_check.py
+python core\test\record_check.py
+python core\test\video_check.py
 python core\test\official_check.py
 ```
 
@@ -44,13 +47,15 @@ python tools\boot.py -t 5 -q -d data -s 4.9
 python tools\boot.py -t 3 -q -d data -s 2.9
 ```
 
-뒤의 네 확인(`touch`, `play`, `format`, `viewer`)은 설치가 끝난 뒤에 돌립니다. 설치가 끝나면 창으로 켭니다.
+`touch`, `play`, `format`, `viewer`, `record`, `video` 확인은 설치가 끝난 뒤에 돌립니다. 설치가 끝나면 창으로 켭니다.
 
 ```
 python tools\play.py
 ```
 
-방향키, Enter(확인), Backspace(뒤로), M(메뉴)을 쓰거나 창 아래 버튼을 마우스로 누릅니다.
+방향키, Enter(확인), Backspace(뒤로), M(메뉴)을 쓰거나 창 아래 버튼을 마우스로 누릅니다. 버튼을 누른 채 끌면 손가락을 미끄러뜨린 것처럼 다음 버튼으로 옮겨 갑니다. 기기에서 녹음하는 동안에만 PC의 기본 마이크를 열며, `-M`을 붙이면 마이크를 쓰지 않습니다.
+
+동영상은 `.svi`(320x240 이하 MPEG-4 Simple Profile + MP3를 담은 AVI)만 재생됩니다. 재생 중에는 기기를 눕혀 보는 방향으로 나옵니다.
 
 이후 `data\user\`가 기기의 드라이브입니다. 켜기 전에 넣은 파일이 기기에 보이고, 기기에서 바뀐 내용은 끌 때 폴더에 반영됩니다.
 
@@ -60,6 +65,7 @@ python tools\play.py
 
 - `core/`: C 에뮬레이터 코어. `t10mach.c`가 TCC7801, `u5cpu.c`는 u5emu에서 복사한 ARM926 코어(메모리 영역 한도만 8→24)
 - `core/u5folder.c`, `core/t10store.py`: PC 폴더 드라이브(u5emu에서 복사)와 숨은 영역
+- `core/t10m4v.c`: MPEG-4 Simple Profile 디코더. 보조 CPU(ARM946)와 동영상 가속기가 하던 일을 대신합니다 (NOTES.md 2-11)
 - `core/t10bt.c`: 블루투스 칩의 명령 응답만 흉내 내는 모델
 - `NOTES.md`: 하드웨어, 펌웨어 형식, 위험 요소, 출처
 - `tools/play.py`: 창에서 조작하기

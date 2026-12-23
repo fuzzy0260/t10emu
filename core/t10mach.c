@@ -1,6 +1,7 @@
 /* t10mach - see t10mach.h. Register facts: NOTES.md section 3. */
 #include "t10mach.h"
 #include "t10bt.h"
+#include "t10m4v.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -32,7 +33,9 @@ struct t10 {
     int idle;                               /* the scheduler found nothing to run */
     uint32_t dmapos; uint64_t dmanext;      /* GDMA channel 0 -> I2S: read position in the buffer, end of the current block */
     struct { uint8_t scl, sda, on, shift, byte[3]; int bit, n; uint8_t reg[256]; } wm;      /* codec on the I2C bus of port A */
+    int16_t *mic; uint32_t micw, micr;      /* microphone samples waiting to be recorded: same kind of ring */
     int16_t *pcm; uint32_t pcmw, pcmr;      /* samples sent to the codec: ring of PCM_FRAMES stereo frames, counters */
+    struct { t10m4v *m4v; uint32_t tx, cmd, reply[8]; int ntx, nreply; uint64_t due; } sub;      /* second CPU: mailbox and what runs in its place */
     uint32_t watch[64]; int nwatch;
     t10_disk_fn disk; void *dud; uint32_t dsec;
     t10_trace_fn trace; void *tud;
@@ -203,7 +206,8 @@ static void bt_poll(t10 *m)
     if (!(ctl & 1) || !size || t10_reg(m, 0xF0040100) != 0xF0055000 || !(ring = phys(m, dst, size))) return;
     while (t10bt_recv(&m->bt, &b, 1, now(m))) { ring[m->rxpos] = b; m->rxpos = (m->rxpos + 1) % size; }
 }
-/* ---- GDMA channel 0 feeding the I2S port: one interrupt per block, the source wraps around its buffer ---- */
+/* ---- GDMA channel 0 between a ring buffer and the I2S port: playing, or recording with source and destination swapped.
+ * One interrupt per block; the position in the ring is dmapos. ---- */
 #define PCM_FRAMES 65536u
 static void pcm_put(t10 *m, uint32_t n)       /* the block just played */
 {
@@ -217,6 +221,19 @@ uint32_t t10_audio(t10 *m, int16_t *dst, uint32_t frames)
     uint32_t n = m->pcmw - m->pcmr; if (n > frames) n = frames;
     for (uint32_t i = 0; i < n; i++, m->pcmr++) if (dst) memcpy(dst + i * 2, m->pcm + (m->pcmr % PCM_FRAMES) * 2, 4);
     return n;
+}
+int t10_recording(t10 *m) { return m->dmanext && *slot(m, 0xF0040000) == 0xF0059000; }
+void t10_mic(t10 *m, const int16_t *src, uint32_t frames)
+{
+    for (uint32_t i = 0; i < frames; i++, m->micw++) memcpy(m->mic + (m->micw % PCM_FRAMES) * 2, src + i * 2, 4);
+    if (m->micw - m->micr > PCM_FRAMES) m->micr = m->micw - PCM_FRAMES;
+}
+static void mic_get(t10 *m, uint32_t n)       /* the block just recorded; silence if nothing was supplied */
+{
+    int16_t *dst = (int16_t *)phys(m, *slot(m, 0xF0040010) + m->dmapos, n);
+    if (!dst) return;
+    memset(dst, 0, n);
+    for (uint32_t i = 0; i < n / 4 && m->micr != m->micw; i++, m->micr++) memcpy(dst + i * 2, m->mic + (m->micr % PCM_FRAMES) * 2, 4);
 }
 /* PCK_DAI 0xF3000054: PLL0 * (65536 - K) / 65536 is the codec's master clock, 256 times the sample rate */
 uint32_t t10_audio_hz(t10 *m)
@@ -235,21 +252,84 @@ static void dma_irq(t10 *m) { irq_line(m, 23, (*slot(m, 0xF0040024) & 0xC) == 0x
 static void dma_arm(t10 *m, uint64_t from)
 {
     uint32_t n = dma_block(m);
-    m->dmanext = (*slot(m, 0xF0040024) & 1) && n && *slot(m, 0xF0040010) == 0xF0059020 ? from + (uint64_t)(n / 4) * T10_TPS / t10_audio_hz(m) : 0;
+    int i2s = *slot(m, 0xF0040010) == 0xF0059020 || *slot(m, 0xF0040000) == 0xF0059000;
+    m->dmanext = (*slot(m, 0xF0040024) & 1) && n && i2s ? from + (uint64_t)(n / 4) * T10_TPS / t10_audio_hz(m) : 0;
 }
 static void dma_done(t10 *m)
 {
-    uint32_t *c = slot(m, 0xF0040024), wrap = (~(*slot(m, 0xF0040004) >> 8 | 0xFF000000u) + 1) << 4;      /* source mask in units of 16 bytes: buffer size */
-    pcm_put(m, dma_block(m));
+    int rec = *slot(m, 0xF0040000) == 0xF0059000;
+    uint32_t *c = slot(m, 0xF0040024), wrap = (~(*slot(m, rec ? 0xF0040014 : 0xF0040004) >> 8 | 0xFF000000u) + 1) << 4;      /* mask of the ring in units of 16 bytes: buffer size */
+    if (rec) mic_get(m, dma_block(m)); else pcm_put(m, dma_block(m));
     m->dmapos += dma_block(m); if (wrap && m->dmapos >= wrap) m->dmapos = 0;
     *c |= 8; if (!(*c & 2)) *c &= ~1u;       /* bit 3: finished, bit 1: go on */
     dma_irq(m); dma_arm(m, m->dmanext);
+}
+/* ---- second CPU (ARM946). Its program is not executed: the MPEG-4 decoder the firmware loads into SRAM is recognised and
+ * replaced by t10m4v. Commands arrive one word at a time through the mailbox at 0xF4000000, parameters and results in the
+ * shared memory at 0xA0000000 (NOTES.md 2-11). ---- */
+#define SUB_BASE 0x10008000u
+#define SUB_FRAME (T10_TPS / 125)            /* time per picture: 8 ms [guess] */
+static uint32_t word(t10 *m, uint32_t a);
+static void put(t10 *m, uint32_t a, uint32_t v, int n);
+static void sub_irq(t10 *m) { irq_line(m, 8, m->sub.nreply > 0); }
+static void sub_reset(t10 *m) { m->sub.ntx = m->sub.nreply = 0; m->sub.due = 0; t10m4v_reset(m->sub.m4v); sub_irq(m); }
+static int sub_is_m4v(t10 *m)
+{
+    return word(m, SUB_BASE) == 0xEA000016 && word(m, SUB_BASE + 0x18) == 0xEA000E2E && word(m, SUB_BASE + 0x4BC) == 0xE59F1770;
+}
+static void sub_start(t10 *m)                /* a command is complete */
+{
+    if (!m->sub.ntx) return;
+    m->sub.ntx = 0;
+    if (!sub_is_m4v(m)) return;              /* another program: no answer, the firmware gives up after a while */
+    m->sub.cmd = m->sub.tx; m->sub.due = now(m) + (m->sub.cmd == 3 ? SUB_FRAME : T10_TPS / 10000);
+    u5_request_stop(m->cpu);
+}
+static void sub_done(t10 *m)
+{
+    enum { IN = 0xA0000000, ARG = 0xA0000038, RES = 0xA0000074 };
+    uint32_t cmd = m->sub.cmd, rep = cmd, used = 0, len = word(m, IN + 4); int w, h, prof, r;
+    uint8_t *cur[3], *ref[3], *in = phys(m, word(m, IN), len);
+    m->sub.due = 0;
+    if (cmd == 1) t10m4v_reset(m->sub.m4v);
+    else if (cmd == 2 || cmd == 3) {
+        t10m4v_info(m->sub.m4v, &w, &h, &prof);
+        for (int i = 0; i < 3; i++) {
+            uint32_t n = cmd == 2 ? 0 : (uint32_t)(((w + 15) & ~15) * ((h + 15) & ~15)) >> (i ? 2 : 0);
+            cur[i] = phys(m, word(m, ARG + 0x14 + i * 4), n); ref[i] = phys(m, word(m, ARG + 0x20 + i * 4), n);
+            if (cmd == 3 && (!w || !cur[i])) in = NULL;
+            if (!ref[i]) ref[i] = cur[i];    /* the first picture comes with a meaningless reference address */
+        }
+        r = in ? t10m4v_decode(m->sub.m4v, in, len, cmd == 2, cur, ref, &used) : M4V_END;
+        t10m4v_info(m->sub.m4v, &w, &h, &prof);
+        put(m, RES, r == M4V_VOL ? 0xFFFFFFFFu : r == M4V_I ? 1 : r == M4V_P ? 2 : r == M4V_SKIPPED ? 5 : 0, 4);
+        put(m, RES + 4, r == M4V_VOL ? 0 : (uint32_t)r, 4); put(m, RES + 8, used, 4);
+        put(m, RES + 0x10, (uint32_t)w, 4); put(m, RES + 0x14, (uint32_t)h, 4); put(m, RES + 0x44, (uint32_t)prof, 4);
+        if (r == M4V_SKIPPED) for (int i = 0; i < 3; i++) memcpy(cur[i], ref[i], (size_t)(((w + 15) & ~15) * ((h + 15) & ~15)) >> (i ? 2 : 0));
+        if (cmd == 2) rep = r == M4V_VOL ? 2 : 0xFFFFFFFEu; else if (r < 0) rep = 0xFFFFFFFDu;
+        if (m->trace) m->trace(m->tud, 'V', cmd, (uint32_t)r, used, now(m));
+    } else if (cmd != 9) return;
+    put(m, 0xA0000034, rep, 4);
+    m->sub.reply[0] = rep; m->sub.nreply = 1;
+    sub_irq(m);
+}
+/* ---- 2D engine at 0xF6000000: copies a block of bytes, turned a quarter clockwise. The skips after each line are line length minus
+ * block size. Only operation 3 has been seen (video, which is watched with the player on its side); others are traced as 'G'. ---- */
+static void blit(t10 *m, uint32_t ctl)
+{
+    uint32_t w = *slot(m, 0xF6000050) & 0xFFFF, h = *slot(m, 0xF6000050) >> 16, sl = w + *slot(m, 0xF6000004), dl = h + *slot(m, 0xF6000020);
+    uint8_t *s, *d;
+    if (!w || !h || w > 1024 || h > 1024 || sl > 8192 || dl > 8192) return;
+    s = phys(m, *slot(m, 0xF6000000), sl * (h - 1) + w); d = phys(m, *slot(m, 0xF600001C), dl * (w - 1) + h);
+    if ((ctl >> 8 & 15) != 3 || !s || !d) { if (m->trace) m->trace(m->tud, 'G', ctl, *slot(m, 0xF6000000), u5_get_reg(m->cpu, 15), now(m)); return; }
+    for (uint32_t y = 0; y < h; y++) for (uint32_t x = 0; x < w; x++) d[x * dl + h - 1 - y] = s[y * sl + x];
 }
 static void uart_irq(t10 *m) { irq_line(m, 18, m->thre && (m->ier & 2)); }
 static uint64_t next_event(t10 *m)
 {
     uint64_t e = m->txend ? m->txend : UINT64_MAX;
     if (m->dmanext && m->dmanext < e) e = m->dmanext;
+    if (m->sub.due && m->sub.due < e) e = m->sub.due;
     for (int i = 0; i < NTIMER; i++) if (m->tm[i].next < e) e = m->tm[i].next;
     return e;
 }
@@ -267,6 +347,7 @@ static void events(t10 *m)
     tm_irq(m);
     if (m->txend && m->txend <= n) { m->txend = 0; m->thre = 1; uart_irq(m); }
     if (m->dmanext && m->dmanext <= n) dma_done(m);
+    if (m->sub.due && m->sub.due <= n) sub_done(m);
     bt_poll(m);
 }
 
@@ -331,7 +412,10 @@ static uint32_t rd32(t10 *m, uint32_t pa, int *modelled)
     case 0xF0055018: return 0x10;                                     /* MSR: CTS */
     case 0xF3002028: case 0xF300202C: case 0xF3002030: case 0xF3002034: case 0xF3002038: case 0xF300203C: case 0xF3002040:
         return rtc_read(m, (int)(pa - 0xF3002028) >> 2);
-    case 0xF004000C: return *slot(m, 0xF0040000) + m->dmapos;          /* current DMA source */
+    case 0xF4000044: return 1u | (uint32_t)m->sub.nreply << 20;       /* mailbox: room to send, words received */
+    case 0xF4000020: { uint32_t v = m->sub.reply[0]; if (m->sub.nreply) { memmove(m->sub.reply, m->sub.reply + 1, 7 * 4); m->sub.nreply--; sub_irq(m); } return v; }
+    case 0xF004000C: return *slot(m, 0xF0040000) + (*slot(m, 0xF0040000) == 0xF0059000 ? 0 : m->dmapos);      /* current DMA source */
+    case 0xF004001C: return *slot(m, 0xF0040010) + (*slot(m, 0xF0040000) == 0xF0059000 ? m->dmapos : 0);      /* and destination */
     case 0xF004011C: return *slot(m, 0xF0040110) + m->rxpos;           /* current DMA destination */
     }
     if (pa == 0xF300600C) return 8;          /* chip check: library id written to +0, every library expects 8 back */
@@ -374,6 +458,10 @@ static void wr32(t10 *m, uint32_t pa, uint32_t v)
         m->txend = (m->txend ? m->txend : now(m)) + (m->dll ? m->dll : 1) * 128u;      /* 10 bits at 119.8 MHz / 16 / dll */
         u5_request_stop(m->cpu); } break;
     case 0xF0055004: if (!(*slot(m, 0xF005500C) & 0x80)) { if ((v & 2) && !(m->ier & 2) && !m->txend) m->thre = 1; m->ier = v; uart_irq(m); } break;
+    case 0xF6000070: if (v & 1) { blit(m, v); *slot(m, pa) = v & ~0x08200001u; } break;       /* done at once */
+    case 0xF4000000: m->sub.tx = v; m->sub.ntx++; break;
+    case 0xF4000040: if (v & 0x20) sub_start(m); break;                       /* the sender has finished writing */
+    case 0xF3005004: sub_reset(m); break;                                    /* where the second CPU starts: set while it is in reset */
     case 0xF0040110: case 0xF0040124: if (!(v & 1)) m->rxpos = 0; break;
     case 0xF3002028: case 0xF300202C: case 0xF3002030: case 0xF3002034: case 0xF3002038: case 0xF300203C: case 0xF3002040:
         m->rtcset[(pa - 0xF3002028) >> 2] = v; m->rtcdirty |= 1 << ((pa - 0xF3002028) >> 2); break;
@@ -550,7 +638,7 @@ t10 *t10_new(const uint8_t *rom, uint32_t size)
 {
     t10 *m = calloc(1, sizeof *m);
     if (!m || size > SDRAM_SIZE) { free(m); return NULL; }
-    m->sdram = calloc(1, SDRAM_SIZE); m->seen = calloc(1, 0x100000); m->pcm = calloc(PCM_FRAMES, 4); m->cpu = u5_new();
+    m->sdram = calloc(1, SDRAM_SIZE); m->seen = calloc(1, 0x100000); m->pcm = calloc(PCM_FRAMES, 4); m->mic = calloc(PCM_FRAMES, 4); m->sub.m4v = t10m4v_new(); m->cpu = u5_new();
     memcpy(m->sdram, rom, size);
     u5_set_mmio(m->cpu, mmio_rd, mmio_wr, m);
     u5_set_hle(m->cpu, on_watch, m);
@@ -580,7 +668,7 @@ void t10_free(t10 *m)
 {
     if (!m) return;
     for (int i = 0; i < (int)(sizeof m->page / sizeof *m->page); i++) free(m->page[i]);
-    u5_free(m->cpu); free(m->sdram); free(m->seen); free(m->pcm); free(m);
+    u5_free(m->cpu); free(m->sdram); free(m->seen); free(m->pcm); free(m->mic); t10m4v_free(m->sub.m4v); free(m);
 }
 u5cpu *t10_cpu(t10 *m) { return m->cpu; }
 const char *t10_firmware(const t10 *m) { return m->fw ? m->fw->name : NULL; }

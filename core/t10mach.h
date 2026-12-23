@@ -30,6 +30,9 @@ enum { T10_LEFT = 0x02, T10_BACK = 0x04, T10_UP = 0x08, T10_OK = 0x10, T10_MENU 
 /* samples sent to the codec since the last call, interleaved 16-bit stereo; returns the number of frames (dst may be NULL to drop them) */
 U5API uint32_t t10_audio(t10 *m, int16_t *dst, uint32_t frames);
 U5API uint32_t t10_audio_hz(t10 *m);                        /* current sample rate */
+/* microphone: while t10_recording is non-zero the player takes stereo frames at t10_audio_hz; silence if t10_mic does not keep up */
+U5API int      t10_recording(t10 *m);
+U5API void     t10_mic(t10 *m, const int16_t *src, uint32_t frames);
 enum { T10_MUTE = -1000 };
 U5API int      t10_volume(const t10 *m, int channel);       /* the codec's gain in dB, not applied to the samples above; T10_MUTE = silent */
 U5API void     t10_touch(t10 *m, uint32_t buttons);

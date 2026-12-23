@@ -11,13 +11,25 @@ from t10c import L
 LCD = 0xF0000000
 
 
+def yuv(m, w, h, *planes):
+    """평면 세 개를 RGB로. 변환식은 BT.601(16~235)로 가정한다."""
+    n = w * h
+    y = np.frombuffer(m.read(planes[0], n), "u1").reshape(h, w).astype(np.int32)
+    u, v = (np.frombuffer(m.read(p, n // 4), "u1").reshape(h // 2, w // 2).repeat(2, 0).repeat(2, 1).astype(np.int32) - 128 for p in planes[1:])
+    y = (y - 16) * 298 + 128
+    rgb = np.stack((y + 409 * v, y - 100 * u - 208 * v, y + 516 * u), 2) >> 8
+    return Image.fromarray(np.clip(rgb, 0, 255).astype("u1"))
+
+
 def layer(m, base):
-    """(위치, 그림) - 565 형식만 지원. 위치는 y << 16 | x"""
+    """(위치, 그림) - 565와 YUV 4:2:0(동영상). 위치는 y << 16 | x"""
     r = lambda o: L.t10_reg(m.m, LCD + base + o)
     size, addr = r(8), r(12)
     w, h = size & 0xFFFF, size >> 16
     if not (0 < w <= 1024 and 0 < h <= 1024) or addr >> 28 != 2:
         return None
+    if r(0) & 0x1F == 0x13:
+        return r(4), yuv(m, w, h, addr, r(0x14), r(0x18))
     a = np.frombuffer(m.read(addr, w * h * 2), "<u2").reshape(h, w)
     return r(4), Image.fromarray(np.dstack(((a >> 11) << 3, (a >> 5 & 63) << 2, (a & 31) << 3)).astype("u1"))
 
