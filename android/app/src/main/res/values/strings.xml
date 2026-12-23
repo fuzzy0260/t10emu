@@ -12,17 +12,13 @@
     <string name="power">전원</string>
     <string name="back">뒤로</string>
     <string name="menu">메뉴</string>
-    <string name="menu_rescan">껐다 켜기 (새 파일 찾기)</string>
+    <string name="menu_rescan">껐다 켜기</string>
     <string name="menu_folder">사용자 폴더 바꾸기</string>
     <string name="menu_volume">켤 때 볼륨 30으로 시작</string>
-    <string name="menu_resume">상태 저장 (다음에 이어서 시작)</string>
-    <string name="resume_on">다음에 앱을 켤 때 종료한 순간부터 이어집니다.</string>
-    <string name="resume_off">다음에 앱을 켤 때 기기를 새로 켭니다. 기기 설정은 유지됩니다.</string>
-    <string name="menu_pip">나갈 때 작은 화면(PIP)으로 보기</string>
-    <string name="volume_on">다음에 켤 때부터 부팅음과 볼륨을 30으로 시작합니다.</string>
-    <string name="volume_off">다음에 켤 때부터 기기 원래대로 시작합니다. 마지막 볼륨이 15보다 컸다면 15가 됩니다.</string>
+    <string name="menu_resume">이어서 시작</string>
+    <string name="menu_pip">나갈 때 작은 화면(PIP)</string>
     <string name="menu_quit">종료</string>
-    <string name="is_off">꺼져 있습니다. 옆면 스위치 아래쪽이나 메뉴의 전원 켜기를 누르세요.</string>
+    <string name="is_off">꺼짐</string>
     <string name="booting">켜는 중…</string>
     <string name="failed">멈췄습니다: %1$s</string>
     <string name="speed">속도 %1$d%%</string>
@@ -39,6 +35,6 @@
     <string name="menu_on">전원 켜기</string>
     <string name="menu_off">전원 끄기</string>
     <string name="menu_hold">홀드</string>
-    <string name="not_installed">%1$s (처음 고르면 설치)</string>
+    <string name="not_installed">%1$s (미설치)</string>
     <string name="add_zip">zip 추가</string>
 </resources>

@@ -137,7 +137,7 @@ static DWORD WINAPI run(void *)
             else t10s_button(G.s, ev[i].a, ev[i].b);
         }
         int st = t10s_state(G.s); double t = now();
-        if (st == T10S_OFF || st == T10S_FAILED) {
+        if ((st == T10S_OFF || st == T10S_FAILED) && !t10s_starting(G.s)) {
             close_out(); rate = 0; close_in(); speed = 0; publish(true);
             WaitForSingleObject(G.wake, 500);
             w0 = saved = mark = now(); v0 = vm = t10s_time(G.s); continue;

@@ -14,6 +14,7 @@
 #define TMP ".u5tmp"
 #define TRASH ".t10trash"
 #define PATHMAX 2400
+#define START_HOLD (TPS * 7 / 10)            /* how long the user must hold the power switch to switch on: as long as the firmware wants for off */
 #define PRESS (TPS * 6 / 5)                  /* switching on: the switch is held this long */
 #define MIN_TOUCH (TPS * 6 / 100)            /* a tap shorter than this is made longer */
 #define SCREEN (T10S_W * T10S_H)
@@ -25,8 +26,9 @@ struct t10s {
     t10 *m; u5f *fold; FILE *hidden; int st, resumed, quiet;
     uint64_t base, on_at;                    /* session time at machine time 0; machine time when the firmware may switch off */
     int press; uint64_t press_until;         /* the power switch is held for the user until then */
-    uint64_t cycle, cycle_press; int locked, power, ignore;
+    uint64_t cycle, cycle_press; int locked, power, ignore; uint64_t starting;        /* starting: time left until the switch has been held long enough to switch the player on */
     uint32_t held; uint64_t down_at[7], rel_at[7];
+    int media, mstep; uint64_t mat;          /* t10s_media: the key, half-taps still to do, when the next is due */
     int snapshot;                            /* resume.bin matches the storage */
     uint32_t writes, seen; uint64_t wrote_at; int dirty;
     char note[160]; int sticky;               /* sticky: a failed installation, shown until the next switch-on */
@@ -256,12 +258,13 @@ static int new_machine(t10s *s)                              /* of the version s
     free(rom); if (!s->m) return 1;
     if (!t10_firmware(s->m)) { stop_machine(s); return 1; }
     t10_set_disk(s->m, m_disk, s, u5f_sectors(s->fold)); t10_set_start_volume(s->m, s->c.start_volume);
-    s->held = 0; memset(s->rel_at, 0, sizeof s->rel_at); s->cycle = 0; s->locked = s->power = s->press = 0; s->mic = 0; s->resumed = 0;
+    s->mstep = 0; s->held = 0; memset(s->rel_at, 0, sizeof s->rel_at); s->cycle = 0; s->locked = s->power = s->press = 0; s->mic = 0; s->resumed = 0;
     s->seen = s->writes; s->dirty = 0; return 0;
 }
 static void power_pin(t10s *s) { if (s->m) t10_pin(s->m, 1, 28, s->power || s->press); }
 static void power_on(t10s *s)
 {
+    s->starting = 0;
     if (!t10fw_installed(s->uis, s->ui)) {
         if (!*s->ui) { fail(s, "펌웨어가 없습니다"); return; }
         s->st = T10S_INSTALLING; return;
@@ -389,7 +392,7 @@ t10s *t10s_open(const t10sconf *c)
         uint64_t end = t10s_time(s) + 30 * TPS;
         s->quiet = 1; begin_cycle(s); while ((s->st == T10S_ON || s->st == T10S_BOOTING) && s->cycle && t10s_time(s) < end) t10s_run(s, TPS / 50);
         s->quiet = 0;
-    } else if (r == 1) { r = sync_folder(s, 1); unread(s); if (r > 0) begin_cycle(s); }      /* new files: let the firmware save its settings, then start afresh */
+    } else if (r == 1) { r = sync_folder(s, 1); unread(s); if (r > 0) { char t[240]; snprintf(t, sizeof t, "the folder has changed, starting afresh: %s", u5f_sync_why(s->fold)); say(s, t); begin_cycle(s); } }      /* new files: let the firmware save its settings, then start afresh */
     else power_on(s);
     picture(s); return s;
 bad:
@@ -419,9 +422,15 @@ static void sound(t10s *s, uint64_t ticks)
     }
     s->mic = rec;
 }
+int t10s_starting(const t10s *s) { return s->starting != 0; }
 int t10s_run(t10s *s, uint64_t ticks)
 {
     if (s->st == T10S_INSTALLING) { install(s); picture(s); return s->st; }
+    if (s->starting) {                                       /* off, with the switch held; time passes without a machine */
+        uint64_t n = ticks < s->starting ? ticks : s->starting; s->base += n; s->starting -= n;
+        if (!s->starting) { s->ignore = 1; power_on(s); picture(s); }
+        return s->st;
+    }
     while (ticks && s->m && (s->st == T10S_ON || s->st == T10S_BOOTING)) {
         uint64_t step = ticks < TPS / 50 ? ticks : TPS / 50, t; int i, r;
         r = t10_run(s->m, step); ticks -= step; t = t10_ticks(s->m); sound(s, step);
@@ -435,6 +444,7 @@ int t10s_run(t10s *s, uint64_t ticks)
         if (t > s->on_at && !(t10_reg(s->m, 0xF005A020) & 4)) { switched_off(s); break; }        /* the firmware let go of its power supply */
         if (s->st == T10S_BOOTING && t > 8 * TPS) s->st = T10S_ON;
         for (i = 0; i < 7; i++) if (s->rel_at[i] && t >= s->rel_at[i]) { s->rel_at[i] = 0; s->held &= ~(uint32_t)KEY[i]; t10_touch(s->m, s->held); }
+        if (s->mstep && t >= s->mat) { t10s_button(s, s->media, s->mstep-- % 2 == 0); s->mat = t + TPS / (s->mstep % 2 ? 8 : 3); }
         if (s->writes != s->seen) { s->seen = s->writes; s->wrote_at = t; s->dirty = 1; }
         else if (s->dirty && t > s->wrote_at + 2 * TPS) { s->dirty = 0; commit(s, 0); }
     }
@@ -445,7 +455,7 @@ void t10s_button(t10s *s, int b, int down)
 {
     uint64_t t; int i;
     if (s->ignore && b == T10S_POWER) { if (!down) s->ignore = 0; return; }      /* still the press that switched the player on */
-    if (s->st == T10S_OFF || s->st == T10S_FAILED) { if (b == T10S_POWER && down) { s->ignore = 1; power_on(s); } return; }
+    if (s->st == T10S_OFF || s->st == T10S_FAILED) { if (b == T10S_POWER) s->starting = down ? (s->starting ? s->starting : START_HOLD) : 0; return; }
     if (!s->m || s->cycle) return;
     t = t10_ticks(s->m);
     if (b == T10S_POWER) { s->power = down != 0; power_pin(s); return; }
@@ -458,6 +468,13 @@ void t10s_button(t10s *s, int b, int down)
     } else if (t >= s->down_at[i] + MIN_TOUCH) s->held &= ~(uint32_t)b;
     else if (s->held & (uint32_t)b) s->rel_at[i] = s->down_at[i] + MIN_TOUCH;
     t10_touch(s->m, s->held);
+}
+int t10s_media(t10s *s, int b)
+{
+    t10track t;
+    if (s->mstep) return 1;                              /* the last one is still being done */
+    if (s->st != T10S_ON || !s->m || s->cycle || s->locked || s->held || t10_screen(s->m) != T10_SCREEN_MUSIC || !t10_track(s->m, &t)) return 0;
+    s->media = b; s->mstep = t10_lights(s->m) ? 2 : 4; s->mat = 0; return 1;            /* with the lights out the first touch only wakes the player */
 }
 void t10s_power_cycle(t10s *s)
 {
@@ -479,5 +496,5 @@ const char *t10s_note(const t10s *s) { return s->note; }
 const char *t10s_ui(const t10s *s) { return s->ui; }
 const uint32_t *t10s_screen(t10s *s, uint32_t *serial) { if (serial) *serial = s->serial; return s->pix; }
 int t10s_lit(t10s *s) { return s->light > 0; }
-int t10s_track(t10s *s, t10track *t) { if (s->m && s->st == T10S_ON) return t10_track(s->m, t); memset(t, 0, sizeof *t); return 0; }
+int t10s_track(t10s *s, t10track *t) { if (s->m && s->st == T10S_ON) { int r = t10_track(s->m, t); if (r) t->rate = usual(t->rate); return r; } memset(t, 0, sizeof *t); return 0; }
 int t10s_recording(const t10s *s) { return s->mic; }

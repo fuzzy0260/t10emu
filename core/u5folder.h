@@ -43,6 +43,7 @@ U5API int u5f_write(u5f *f, uint32_t sector, const uint8_t *buf);
 U5API void u5f_sync_begin(u5f *f, int dry);
 U5API int  u5f_sync_item(u5f *f, const char *path, int is_dir, uint32_t size, int64_t mtime, int attr);
 U5API int  u5f_sync_end(u5f *f);
+U5API const char *u5f_sync_why(const u5f *f);                      /* the first difference the last u5f_sync_end found, for the log */
 
 /* Put what the player wrote, renamed or deleted into the folder. Returns the number of changes made, -1 if the player is
  * in the middle of a write (nothing done, try again later), -2 if the host refused one (kept, tried again next time),

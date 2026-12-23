@@ -17,6 +17,9 @@ final class Native {
     static native void start(byte[] firmware, byte[] data, byte[] user, byte[] ui, int secondsEast, int startVolume, boolean resume);
     static native void stop();
     static native void button(int button, boolean down);
+    static final int PLAY = 0, PAUSE = 1, NEXT = 2, PREVIOUS = 3;
+    /** The phone's media keys. In a menu of the player NEXT and PREVIOUS do nothing, and PAUSE stops the whole player. */
+    static native void media(int what);
     static native void powerCycle();
     /** 1..30: start-up sound and volume at every switch-on from now on; 0: the firmware's own. */
     static native void startVolume(int v);

@@ -48,21 +48,10 @@ public final class PlayerService extends Service {
     static void start(Context c) { c.startForegroundService(new Intent(c, PlayerService.class)); }
 
     /** Presses a button for a moment, as a finger would. */
-    static void tap(int button) { press(button, 150); }
     static void press(int button, int ms) {
         Native.button(button, true);
         new Handler(Looper.getMainLooper()).postDelayed(() -> Native.button(button, false), ms);
     }
-
-    /** The player may still be starting: its buttons work a little after it is on. */
-    private void tapWhenOn(int button, int tries) {
-        if (!starting()) { tap(button); return; }
-        if (tries > 0) h.postDelayed(() -> { if (starting()) tapWhenOn(button, tries - 1);
-            else h.postDelayed(() -> { if (button != Native.OK || !new Native.Status().playing()) tap(button); }, 5000);         // it often plays on by itself
-        }, 1000);
-    }
-
-    private static boolean starting() { int p = new Native.Status().power; return p == Native.BOOTING || p == Native.INSTALLING; }
 
     @Override public IBinder onBind(Intent i) { return null; }
 
@@ -75,11 +64,11 @@ public final class PlayerService extends Service {
         wake.setReferenceCounted(false);
         session = new MediaSession(this, "t10emu");
         session.setCallback(new MediaSession.Callback() {
-            @Override public void onPlay() { if (!new Native.Status().playing()) tap(Native.OK); }
-            @Override public void onPause() { resume = false; if (new Native.Status().playing()) tap(Native.OK); }
+            @Override public void onPlay() { Native.media(Native.PLAY); }
+            @Override public void onPause() { resume = false; Native.media(Native.PAUSE); }
             @Override public void onStop() { onPause(); }
-            @Override public void onSkipToNext() { tap(Native.RIGHT); }
-            @Override public void onSkipToPrevious() { tap(Native.LEFT); }
+            @Override public void onSkipToNext() { Native.media(Native.NEXT); }
+            @Override public void onSkipToPrevious() { Native.media(Native.PREVIOUS); }
         }, h);
         focus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
                 .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
@@ -88,7 +77,7 @@ public final class PlayerService extends Service {
     }
 
     private final BroadcastReceiver noisy = new BroadcastReceiver() {
-        @Override public void onReceive(Context c, Intent i) { if (new Native.Status().playing()) tap(Native.OK); }
+        @Override public void onReceive(Context c, Intent i) { Native.media(Native.PAUSE); }
     };
 
     private void onFocus(int change) {
@@ -96,10 +85,10 @@ public final class PlayerService extends Service {
         if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
             hasFocus = change != AudioManager.AUDIOFOCUS_LOSS;
             resume = playing && change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT;
-            if (playing) tap(Native.OK);
+            Native.media(Native.PAUSE);
         } else if (change == AudioManager.AUDIOFOCUS_GAIN && resume) {
             resume = false;
-            if (!playing) tap(Native.OK);
+            Native.media(Native.PLAY);
         }
     }
 
@@ -116,8 +105,9 @@ public final class PlayerService extends Service {
             session.setActive(true);
         }
         goForeground(new Native.Status());
-        int b = PLAY.equals(a) ? Native.OK : NEXT.equals(a) ? Native.RIGHT : PREV.equals(a) ? Native.LEFT : 0;
-        if (b != 0) h.postDelayed(() -> tapWhenOn(b, 40), fresh ? 1500 : 0);
+        if (PLAY.equals(a)) Native.media(new Native.Status().playing() ? Native.PAUSE : Native.PLAY);
+        else if (NEXT.equals(a)) Native.media(Native.NEXT);
+        else if (PREV.equals(a)) Native.media(Native.PREVIOUS);
         h.removeCallbacks(poll);
         h.post(poll);
         return START_NOT_STICKY;

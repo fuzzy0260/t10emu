@@ -36,10 +36,14 @@ U5API void  t10s_close(t10s *s);                             /* saves first */
 U5API int   t10s_run(t10s *s, uint64_t ticks);               /* returns the state; does nothing when off or failed. Installs when INSTALLING. */
 U5API uint64_t t10s_time(const t10s *s);                     /* ticks run since t10s_open; never goes back */
 U5API int   t10s_state(const t10s *s);
+U5API int   t10s_starting(const t10s *s);                    /* off, but the power switch is being held: keep calling t10s_run */
 U5API const char *t10s_note(const t10s *s);                  /* short text about a problem, or "" */
 U5API const char *t10s_ui(const t10s *s);                    /* name of the version in use */
 U5API void  t10s_select(t10s *s, const char *name);          /* switch off, change to another version (installed when needed), switch on */
-U5API void  t10s_button(t10s *s, int button, int down);      /* POWER switches on when off; pressing HOLD turns it on or off */
+U5API void  t10s_button(t10s *s, int button, int down);      /* POWER must be held for 0.7 s, to switch on and off; pressing HOLD turns it on or off */
+/* For media keys, which must work whatever is on the player's display: taps LEFT, OK or RIGHT if that means previous, pause/play or
+ * next right now (waking the keys first), and returns 1. Returns 0 and does nothing in a menu, on hold, or with nothing loaded. */
+U5API int   t10s_media(t10s *s, int button);
 U5API int   t10s_held(const t10s *s);                        /* the hold switch */
 U5API void  t10s_power_cycle(t10s *s);                       /* off and on again, e.g. to find new music */
 U5API void  t10s_set_start_volume(t10s *s, int v);           /* acts at the next switch-on */

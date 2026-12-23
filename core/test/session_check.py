@@ -1,6 +1,7 @@
 """앱이 쓰는 C 세션 계층(t10session.c) 확인: 설치, 화면, 전원, 홀드, 사용자 폴더, 상태 저장, 버전 바꾸기.
 사용법: python core/test/session_check.py [basic|resume|video|select ...]   (firmware/의 T10.ROM, T10.RSC로 새로 설치한 임시 폴더에서 돌린다)
 이름을 주지 않으면 네 부분을 동시에 돌린다. select는 firmware/samsung/의 공식 zip이 필요하다."""
+import ctypes
 import os
 import shutil
 import subprocess
@@ -16,7 +17,8 @@ from t10c import L, T10
 from t10s import BOOTING, FAILED, HOLD, INSTALLING, OFF, ON, POWER, Session, firmwares
 
 FW, ZIPS = os.path.join(ROOT, "firmware"), os.path.join(ROOT, "firmware", "samsung")
-BACK, OKAY, RIGHT = 0x04, 0x10, 0x40
+LEFT, BACK, OKAY, RIGHT = 0x02, 0x04, 0x10, 0x40
+L.t10_screen.argtypes = [ctypes.c_void_p]
 bad = 0
 
 
@@ -82,7 +84,13 @@ def basic(d):
     s.run(1)
     t = s.track()
     check("재생과 곡 정보", bool(t) and t.count == 2 and t.elapsed_ms > 0 and loud(s, n) > 1000, t and t.text("title"))
+    s.tap(POWER, down=0.5, after=4)
+    check("0.5초로는 꺼지지 않음", s.state == ON and L.t10_screen(L.t10s_machine(s.s)) != 21)
     L.t10s_button(s.s, POWER, 1)
+    s.run(0.5)
+    early = L.t10_screen(L.t10s_machine(s.s)) == 21
+    s.run(0.4)
+    check("0.7초쯤 누르면 꺼지기 시작함", not early and L.t10_screen(L.t10s_machine(s.s)) == 21)
     for _ in range(60):
         if s.run(0.1) == OFF:
             break
@@ -90,9 +98,11 @@ def basic(d):
     L.t10s_button(s.s, POWER, 0)
     kept = sorted(f for _, _, fs in os.walk(os.path.join(d, "user")) for f in fs)
     shutil.copy(os.path.join(HERE, "tone48.mp3"), os.path.join(d, "user", "Music"))
-    s.tap(POWER)
+    s.tap(POWER, down=0.6, after=0.5)
+    check("0.6초로는 켜지지 않음", s.state == OFF)
+    s.tap(POWER, down=0.8, after=0.1)
     boot(s)
-    check("다시 켜짐", s.state == ON and "tone44.mp3" in kept)
+    check("0.7초 누르면 다시 켜짐", s.state == ON and "tone44.mp3" in kept)
     play(s)
     t = s.track()
     check("꺼진 동안 넣은 곡이 보임", bool(t) and t.count == 3, t and t.count)
@@ -203,19 +213,68 @@ def select(d):
     check("설치된 것 표시", sorted(n for n, i, _ in firmwares(ZIPS, os.path.join(d, "ui")) if i) == ["T10V306MTP", "T10V307MSC_Night"])
 
 
+def times(d):
+    """플레이어가 고쳐 쓴 파일의 시각이 옛 시각으로 돌아가도(안드로이드 공유 저장소) 이어서 시작하고, 정말 바뀌면 새로 켠다"""
+    f = os.path.join(d, "user", "SYSTEM", "SYSTEM.VER")
+    os.makedirs(os.path.dirname(f), exist_ok=True)
+    with open(f, "w", newline="") as h:
+        h.write("VER 9.99 KR UMS\r\nMODEL YP-T10\r\n")
+    old = int(os.path.getmtime(f)) - 7200
+    os.utime(f, (old, old))
+    s = start(d)
+    boot(s)
+    play(s)
+    s.run(1)
+    s.close()
+    check("플레이어가 SYSTEM.VER를 고쳐 씀", b"9.99" not in open(f, "rb").read() and os.path.getmtime(f) > old + 3600)
+    for name, t, same in (("옛 시각으로 돌아간 파일은 이어서 시작", old, True), ("다시 켜도 이어서 시작", old, True), ("다른 시각이면 새로 켬", old + 600, False)):
+        os.utime(f, (t, t))
+        s = Session(FW, d, os.path.join(d, "user"), resume=True)
+        s.run(0.5)
+        went = any("the folder has changed" in x and "SYSTEM.VER" in x for x in s.logs)
+        check(name, went != same and (not same or bool(s.track())), s.logs[-1:])
+        s.close()
+
+
+def media(d):
+    """이어폰·알림 버튼: 재생 화면에서는 불이 꺼져 있어도 한 번에 듣고, 메뉴와 홀드에서는 아무것도 하지 않는다"""
+    s = start(d, ("tone44.mp3", "tone48.mp3", "track1.mp3"))
+    boot(s)
+    now = lambda: (lambda t: t and (t.index, t.state))(s.track())
+    key = lambda b, n=2.2: (L.t10s_media(s.s, b), s.run(n))[0]
+    check("미디어 키: 메인 메뉴에서는 무시", key(RIGHT) == 0 and now() is None)
+    play(s)
+    check("미디어 키: 다음 곡", now() == (1, 1) and key(RIGHT) == 1 and now() == (2, 1), now())
+    key(OKAY)
+    s.run(13)                                    # 멈춰 두고 버튼 불이 꺼질 때까지 기다린다
+    dark = not L.t10_lights(L.t10s_machine(s.s))
+    check("미디어 키: 불이 꺼진 뒤 재생", dark and now() == (2, 3) and key(OKAY) == 1 and now() == (2, 1), now())
+    s.run(11)                                    # 곡이 10초라 다음 곡으로 넘어가 있다
+    a = now()
+    check("미디어 키: 불이 꺼진 뒤 이전 곡", not L.t10_lights(L.t10s_machine(s.s)) and key(LEFT) == 1 and now()[0] in (a[0], a[0] - 1) and s.track().elapsed_ms < 2500, (a, now(), s.track().elapsed_ms))
+    s.tap(HOLD)
+    a = now()
+    check("미디어 키: 홀드에서는 무시", key(OKAY) == 0 and now() == a)
+    s.tap(HOLD)
+    s.tap(BACK)
+    a = now()
+    check("미디어 키: 목록에서는 무시", key(OKAY) == 0 and now() == a and a[1] == 1, a)
+    s.close()
+
+
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
     parts = sys.argv[1:]
     if not parts:
         env = dict(os.environ, PYTHONIOENCODING="utf-8")
-        ps = [subprocess.Popen([sys.executable, __file__, p], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env) for p in ("basic", "resume", "video", "select")]
+        ps = [subprocess.Popen([sys.executable, __file__, p], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env) for p in ("basic", "resume", "video", "select", "media", "times")]
         for p in ps:
             sys.stdout.write(p.communicate()[0].decode("utf-8", "replace"))
         sys.exit(any(p.returncode for p in ps))
     for p in parts:
         tmp = tempfile.mkdtemp(prefix="t10ses")
         try:
-            {"basic": basic, "resume": resume, "video": video, "select": select}[p](tmp)
+            {"basic": basic, "resume": resume, "video": video, "select": select, "media": media, "times": times}[p](tmp)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
     sys.exit(bad > 0)

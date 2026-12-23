@@ -22,7 +22,7 @@ class Fw(C.Structure):
 
 
 for name, res, args in (("open", P, [P]), ("close", None, [P]), ("run", C.c_int, [P, C.c_uint64]), ("time", C.c_uint64, [P]), ("state", C.c_int, [P]), ("note", S, [P]),
-                        ("ui", S, [P]), ("select", None, [P, S]), ("button", None, [P, C.c_int, C.c_int]), ("held", C.c_int, [P]), ("power_cycle", None, [P]),
+                        ("ui", S, [P]), ("select", None, [P, S]), ("button", None, [P, C.c_int, C.c_int]), ("held", C.c_int, [P]), ("media", C.c_int, [P, C.c_int]), ("power_cycle", None, [P]),
                         ("set_start_volume", None, [P, C.c_int]), ("save", C.c_int, [P, C.c_int]), ("screen", C.POINTER(U), [P, C.POINTER(U)]), ("lights", C.c_int, [P, P]),
                         ("lit", C.c_int, [P]), ("track", C.c_int, [P, P]), ("recording", C.c_int, [P]), ("machine", P, [P])):
     f = getattr(L, "t10s_" + name)

@@ -52,25 +52,26 @@ final class DeviceView extends View implements MainActivity.Display {
         sharp.setFilterBitmap(false);
     }
 
-    /** As large as fits: the next larger set of pictures, shrunk. */
+    /** As large as fits with a whole number of pixels for each dot of the display, so that the dots stay sharp and even. */
     @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
         try {
             JSONObject all = layout.getJSONObject("scales");
             float m = 8 * getResources().getDisplayMetrics().density;
             String use = null;
-            float least = Float.MAX_VALUE, most = 0;
+            double least = Double.MAX_VALUE, most = 0;
             for (Iterator<String> i = all.keys(); i.hasNext(); ) {
                 String k = i.next();
                 Rect b = rect(all.getJSONObject(k).getJSONObject("body"));
-                float z = Math.min((w - 2 * m) / b.width(), (h - 2 * m) / b.height());
-                if (z <= 1.001f ? z > most : most == 0 && z < least) { use = k; if (z <= 1.001f) most = z; else least = z; }
+                double dot = all.getJSONObject(k).getJSONObject("screen").getDouble("pixel");
+                if (dot != Math.floor(dot)) continue;
+                if (b.width() <= w - 2 * m && b.height() <= h - 2 * m) { if (dot > most) { use = k; most = dot; } }
+                else if (most == 0 && dot < least) { use = k; least = dot; }           // not even one pixel for each dot fits: shrunk
             }
             if (use == null) return;
             JSONObject s = all.getJSONObject(use);
             if (!use.equals(scale)) load(use, s);
             Rect b = rect(s.getJSONObject("body"));
-            zoom = Math.max(0.1f, Math.min((w - 2 * m) / b.width(), (h - 2 * m) / b.height()));
-            if (Math.abs(zoom - 1) < 0.002f) zoom = 1;
+            zoom = most > 0 ? 1 : Math.max(0.1f, Math.min((w - 2 * m) / b.width(), (h - 2 * m) / b.height()));
             left = Math.round((w - b.width() * zoom) / 2 - b.left * zoom);
             top = Math.round((h - b.height() * zoom) / 2 - b.top * zoom);
         } catch (IOException | JSONException e) { Log.e("t10emu", "assets", e); }

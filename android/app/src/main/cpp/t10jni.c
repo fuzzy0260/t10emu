@@ -18,11 +18,13 @@
 #define RING 65536u                                     /* frames, power of two */
 #define MICRING 32768u
 #define PIXELS (T10S_W * T10S_H)
-enum { EV_BUTTON, EV_CYCLE, EV_VOLUME, EV_SELECT };
+enum { EV_BUTTON, EV_CYCLE, EV_VOLUME, EV_SELECT, EV_MEDIA };
+enum { MEDIA_PLAY, MEDIA_PAUSE, MEDIA_NEXT, MEDIA_PREVIOUS };
 
 typedef struct { int kind, a, b; } event;
 static struct {
     pthread_t th; pthread_mutex_t mu; pthread_cond_t cv; int running, quit, visible, asleep;       /* mu guards everything up to 'track' */
+    int frozen;                                         /* paused from outside while the player is in a menu: it stands still until it is used again */
     char *fw, *data, *user, *ui; char want[T10FW_NAME]; int32_t tz; int vol, resume; event ev[64]; int nev;
     uint32_t pix[PIXELS]; uint32_t serial; int st, rec, speed, held, lit; uint8_t light[7]; char note[160], now[T10FW_NAME]; int loaded; t10track track;
     t10s *s;                                            /* emulator thread only */
@@ -99,9 +101,10 @@ static void publish(int track)
 {
     static t10track t; uint32_t ser; uint8_t light[7]; const uint32_t *p = t10s_screen(G.s, &ser); int l = track ? t10s_track(G.s, &t) : 0;
     t10s_lights(G.s, light); pthread_mutex_lock(&G.mu);
-    if (ser != G.serial) { memcpy(G.pix, p, sizeof G.pix); G.serial = ser; }
-    G.st = t10s_state(G.s); G.rec = t10s_recording(G.s); G.held = t10s_held(G.s); G.lit = t10s_lit(G.s); memcpy(G.light, light, sizeof light); strncpy(G.note, t10s_note(G.s), sizeof G.note - 1); strcpy(G.now, t10s_ui(G.s));
-    if (track) { G.loaded = l; G.track = t; }
+    if (G.frozen) ser ^= 0x80000000u;                       /* standing still: a dark display, not a picture that seems to hang */
+    if (ser != G.serial) { int i; if (G.frozen) for (i = 0; i < PIXELS; i++) G.pix[i] = 0xFF000000u; else memcpy(G.pix, p, sizeof G.pix); G.serial = ser; }
+    G.st = t10s_state(G.s); G.rec = t10s_recording(G.s); G.held = t10s_held(G.s); G.lit = !G.frozen && t10s_lit(G.s); if (G.frozen) memset(light, 0, sizeof light); memcpy(G.light, light, sizeof light); strncpy(G.note, t10s_note(G.s), sizeof G.note - 1); strcpy(G.now, t10s_ui(G.s));
+    if (track) { G.loaded = l; G.track = t; if (G.frozen && l) G.track.state = T10_PLAY_PAUSED; }
     pthread_mutex_unlock(&G.mu);
 }
 static void nap(double s)                               /* until an event or for s seconds; mu held */
@@ -109,6 +112,13 @@ static void nap(double s)                               /* until an event or for
     struct timespec t; clock_gettime(CLOCK_REALTIME, &t); t.tv_sec += (time_t)s; t.tv_nsec += (long)((s - (time_t)s) * 1e9);
     if (t.tv_nsec >= 1000000000) { t.tv_sec++; t.tv_nsec -= 1000000000; }
     pthread_cond_timedwait(&G.cv, &G.mu, &t);
+}
+static int sounding(void) { static t10track t; return t10s_track(G.s, &t) && t.state != T10_PLAY_STOPPED && t.state != T10_PLAY_PAUSED; }
+static void media(int what)
+{
+    if (what == MEDIA_NEXT || what == MEDIA_PREVIOUS) { G.frozen = 0; t10s_media(G.s, what == MEDIA_NEXT ? T10_RIGHT : T10_LEFT); }
+    else if (what == MEDIA_PLAY) { if (G.frozen) G.frozen = 0; else if (!sounding()) t10s_media(G.s, T10_OK); }
+    else if (!G.frozen && sounding() && !t10s_media(G.s, T10_OK)) G.frozen = 1;
 }
 static void *run(void *arg)
 {
@@ -124,6 +134,8 @@ static void *run(void *arg)
         pthread_mutex_unlock(&G.mu);
         if (i) break;
         for (i = 0; i < n; i++) {
+            if (ev[i].kind == EV_MEDIA) { media(ev[i].a); continue; }
+            if (ev[i].kind != EV_VOLUME) G.frozen = 0;
             if (ev[i].kind == EV_CYCLE) t10s_power_cycle(G.s);
             else if (ev[i].kind == EV_VOLUME) t10s_set_start_volume(G.s, ev[i].a);
             else if (ev[i].kind == EV_SELECT) { char w[T10FW_NAME]; pthread_mutex_lock(&G.mu); strcpy(w, G.want); pthread_mutex_unlock(&G.mu); t10s_select(G.s, w); }
@@ -132,11 +144,11 @@ static void *run(void *arg)
         t = now(); st = t10s_state(G.s);
         busy = st == T10S_BOOTING || st == T10S_INSTALLING || t10s_recording(G.s) || (G.loaded && G.track.state != T10_PLAY_STOPPED && G.track.state != T10_PLAY_PAUSED);
         if (vis || busy || n) quiet = t;
-        if (st == T10S_OFF || st == T10S_FAILED || t - quiet > 5) {       /* off, or out of sight and silent: sleep */
+        if (((st == T10S_OFF || st == T10S_FAILED) && !t10s_starting(G.s)) || G.frozen || t - quiet > 5) {       /* off, or out of sight and silent: sleep */
             close_out(); G.rate = 0; close_in();
             if (st == T10S_ON) { t10s_save(G.s, 1); LOG("sleeping"); }
             publish(1); pthread_mutex_lock(&G.mu); G.asleep = 1;
-            while (!G.quit && !G.nev && !(st == T10S_ON && G.visible)) nap(60);
+            while (!G.quit && !G.nev && !(st == T10S_ON && G.visible && !G.frozen)) nap(60);
             G.asleep = 0; pthread_mutex_unlock(&G.mu);
             w0 = saved = quiet = mark = now(); v0 = vm = t10s_time(G.s); continue;
         }
@@ -173,7 +185,7 @@ JF(void, start)(JNIEnv *e, jclass k, jbyteArray fw, jbyteArray data, jbyteArray 
 {
     int i; (void)k; if (G.running) return;
     free(G.fw); free(G.data); free(G.user); free(G.ui); G.fw = str(e, fw); G.data = str(e, data); G.user = str(e, user); G.ui = str(e, ui); G.tz = tz; G.vol = vol; G.resume = resume;
-    G.quit = G.nev = G.loaded = G.rec = G.held = G.lit = 0; G.st = T10S_BOOTING; G.note[0] = G.now[0] = 0; G.serial = 0; memset(&G.track, 0, sizeof G.track); memset(G.light, 0, sizeof G.light);
+    G.quit = G.frozen = G.nev = G.loaded = G.rec = G.held = G.lit = 0; G.st = T10S_BOOTING; G.note[0] = G.now[0] = 0; G.serial = 0; memset(&G.track, 0, sizeof G.track); memset(G.light, 0, sizeof G.light);
     for (i = 0; i < PIXELS; i++) G.pix[i] = 0xFF000000u;
     G.running = !pthread_create(&G.th, 0, run, 0);
 }
@@ -187,6 +199,7 @@ static void post(int kind, int a, int b)
     pthread_mutex_lock(&G.mu); if (G.nev < 64) { G.ev[G.nev].kind = kind; G.ev[G.nev].a = a; G.ev[G.nev++].b = b; } pthread_cond_signal(&G.cv); pthread_mutex_unlock(&G.mu);
 }
 JF(void, button)(JNIEnv *e, jclass k, jint b, jboolean down) { (void)e; (void)k; post(EV_BUTTON, b, down); }
+JF(void, media)(JNIEnv *e, jclass k, jint what) { (void)e; (void)k; post(EV_MEDIA, what, 0); }
 JF(void, powerCycle)(JNIEnv *e, jclass k) { (void)e; (void)k; post(EV_CYCLE, 0, 0); }
 JF(void, startVolume)(JNIEnv *e, jclass k, jint v) { (void)e; (void)k; post(EV_VOLUME, v, 0); }
 JF(void, setVisible)(JNIEnv *e, jclass k, jboolean v) { (void)e; (void)k; pthread_mutex_lock(&G.mu); G.visible = v; pthread_cond_signal(&G.cv); pthread_mutex_unlock(&G.mu); }

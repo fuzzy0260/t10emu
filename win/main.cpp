@@ -21,8 +21,8 @@ using namespace Gdiplus;
 typedef std::wstring wstr;
 static const wchar_t *CLASS = L"t10emu", *NAME = L"t10emu";
 enum { M_TOP = 100, M_FULL, M_MUSIC, M_CYCLE, M_KEYS, M_MIN, M_QUIT, M_MINI, M_RESUME, M_ADD, M_OPEN, M_SIZE = 200, M_FW = 300 };
-static const struct { int percent; const wchar_t *name; } SIZES[] = { { 75, L"아주 작게" }, { 100, L"작게 (원래 점 크기)" }, { 125, L"보통" }, { 150, L"크게" }, { 200, L"아주 크게" } };
-/* 100 = one pixel for each dot of the display at 96 dpi */
+static const struct { int percent; const wchar_t *name; } SIZES[] = { { 100, L"1배" }, { 125, L"1.25배" }, { 150, L"1.5배" }, { 200, L"2배" }, { 300, L"3배" }, { 400, L"4배" } };
+/* 100 = one pixel for each dot of the display, whatever the dpi; dots are never blended */
 static const int W = T10S_W, H = T10S_H;
 static const int KEYS[7] = { T10_LEFT, T10_BACK, T10_UP, T10_OK, T10_MENU, T10_RIGHT, T10_DOWN };         /* in the order of Info.light */
 
@@ -79,18 +79,12 @@ static bool canvas()                                    /* a picture of the wind
     dib = CreateDIBSection(memdc, &bi, DIB_RGB_COLORS, (void **)&bits, 0, 0); SelectObject(memdc, dib); return dib != 0;
 }
 enum { EDGE = 4, BAR = 60 };                            /* mini mode: the display alone, one pixel for each dot whatever the dpi; BAR: height of the keys on it */
-struct Cover { int dot; float part; };                  /* how much of each window pixel every dot covers, along one axis */
-static std::vector<std::vector<Cover>> cx, cy; static int sx0, sy0;
-static std::vector<std::vector<Cover>> covers(double at, int n, int from, int len)
-{
-    std::vector<std::vector<Cover>> v(len);
-    for (int i = 0; i < n; i++) { double a = at + i * dot - from, b = a + dot; for (int p = max(0, (int)floor(a)); p < len && p < b; p++) { double q = min(b, p + 1.0) - max(a, (double)p); if (q > 0.001) v[p].push_back({ i, (float)q }); } }
-    return v;
-}
+static std::vector<int> cx, cy; static int sx0, sy0;    /* the dot that each window pixel of the display shows, along each axis */
+static std::vector<int> dots(int n) { std::vector<int> v((size_t)(n * dot + 0.5)); for (size_t i = 0; i < v.size(); i++) v[i] = min(n - 1, (int)((i + 0.5) / dot)); return v; }
 static void set_size()
 {
     if (mini) { win = { W + 2 * EDGE, H + 2 * EDGE }; body = { 0, 0, win.cx, win.cy }; canvas(); return; }
-    dot = size_ / 100.0 * dpi / 96; const Scale *s = SCALES; while (s->dot < dot - 0.001 && s + 1 < SCALES + NSCALES) s++;
+    dot = size_ / 100.0; const Scale *s = SCALES; while (s->dot < dot - 0.001 && s + 1 < SCALES + NSCALES) s++;
     if (pics.s != s) { pics.p.clear(); pics.s = s; }
     zoom = dot / s->dot; win.cx = (int)ceil(s->w * zoom); win.cy = (int)ceil(s->h * zoom);
     body = { lround(s->body.x * zoom), lround(s->body.y * zoom), lround((s->body.x + s->body.w) * zoom), lround((s->body.y + s->body.h) * zoom) };
@@ -104,9 +98,7 @@ static void set_size()
         size_t i = (size_t)y * win.cx + x; if (!keys[i]) continue;
         int b = btn[(size_t)min(btnh - 1, (int)((y + 0.5) / zoom)) * btnw + min(btnw - 1, (int)((x + 0.5) / zoom))]; for (int k = 0; k < 7; k++) if (KEYS[k] == b) lamp[i] = (uint8_t)(k + 1);
     }
-    double sx = s->screen.x * zoom, sy = s->screen.y * zoom; if (dot == floor(dot)) { sx = floor(sx + 0.5); sy = floor(sy + 0.5); }
-    sx0 = (int)floor(sx); sy0 = (int)floor(sy);
-    cx = covers(sx, W, sx0, min((int)win.cx - sx0, (int)ceil(sx + W * dot - sx0 - 0.001))); cy = covers(sy, H, sy0, min((int)win.cy - sy0, (int)ceil(sy + H * dot - sy0 - 0.001)));
+    sx0 = lround(s->screen.x * zoom); sy0 = lround(s->screen.y * zoom); cx = dots(W); cy = dots(H);
     compose();
 }
 static uint32_t over(uint32_t under, uint32_t p)        /* premultiplied */
@@ -144,17 +136,7 @@ static void render()
     if (mini) { render_mini(); return; }
     if (drawn != sw) compose();
     memcpy(bits, base.data(), base.size() * 4);
-    if (!off) for (size_t y = 0; y < cy.size(); y++) {
-        uint32_t *o = bits + (sy0 + y) * win.cx + sx0;
-        if (cy[y].size() == 1) for (size_t x = 0; x < cx.size(); x++) if (cx[x].size() == 1 && cx[x][0].part * cy[y][0].part > 0.999f) o[x] = pix[cy[y][0].dot * W + cx[x][0].dot];
-        for (size_t x = 0; x < cx.size(); x++) {
-            if (cy[y].size() == 1 && cx[x].size() == 1 && cx[x][0].part * cy[y][0].part > 0.999f) continue;
-            float c[3] = {}, k = 0;
-            for (auto &b : cy[y]) for (auto &a : cx[x]) { uint32_t p = pix[b.dot * W + a.dot]; float q = a.part * b.part; k += q; for (int i = 0; i < 3; i++) c[i] += (p >> 8 * i & 255) * q; }
-            uint32_t p = min(255u, (uint32_t)(k * 255 + 0.5f)) << 24; for (int i = 0; i < 3; i++) p |= min(255u, (uint32_t)(c[i] + 0.5f)) << 8 * i;
-            o[x] = over(o[x], p);
-        }
-    }
+    if (!off) for (size_t y = 0; y < cy.size(); y++) for (size_t x = 0; x < cx.size(); x++) bits[(sy0 + y) * win.cx + sx0 + x] = pix[cy[y] * W + cx[x]];
     for (size_t i = 0; i < lamp.size(); i++) if (lamp[i] && info.light[lamp[i] - 1]) bits[i] = over(bits[i], fade(keys[i], info.light[lamp[i] - 1]));
     for (size_t i = 0; i < glare.size(); i++) if (glare[i]) bits[i] = over(bits[i], glare[i]);
     show();
@@ -295,9 +277,9 @@ static HMENU versions(const Info &s)                    /* versions with several
     HMENU m = CreatePopupMenu(), sub = 0; wstr group; find_firmware();
     for (size_t i = 0; i < fws.size(); i++) {
         char v[48], u[48]; t10fw_split(fws[i].name, v, u); wstr w = wide(v); UINT f = strcmp(fws[i].name, s.ui) ? 0 : MF_CHECKED;
-        if (!*u) { AppendMenuW(m, f, M_FW + i, (w + (fws[i].installed ? L"" : L"  (처음 고르면 설치)")).c_str()); continue; }
+        if (!*u) { AppendMenuW(m, f, M_FW + i, (w + (fws[i].installed ? L"" : L"  (미설치)")).c_str()); continue; }
         if (w != group) { sub = CreatePopupMenu(); AppendMenuW(m, MF_POPUP, (UINT_PTR)sub, w.c_str()); group = w; }
-        AppendMenuW(sub, f, M_FW + i, (escaped(wide(u)) + (fws[i].installed ? L"" : L"  (처음 고르면 설치)")).c_str());
+        AppendMenuW(sub, f, M_FW + i, (escaped(wide(u)) + (fws[i].installed ? L"" : L"  (미설치)")).c_str());
     }
     if (!fws.empty()) AppendMenuW(m, MF_SEPARATOR, 0, 0);
     AppendMenuW(m, 0, M_ADD, L"업데이트 zip 추가…"); return m;
@@ -305,7 +287,7 @@ static HMENU versions(const Info &s)                    /* versions with several
 static void menu(int x, int y)
 {
     Info s; player_status(&s); wstr n = song(s); wchar_t b[200]; HMENU m = CreatePopupMenu(), z = CreatePopupMenu();
-    if (s.state == T10S_OFF) n = L"꺼짐: 전원 스위치를 누르면 켜집니다"; else if (s.state == T10S_BOOTING) n = L"켜는 중…"; else if (s.state == T10S_INSTALLING) n = L"설치하는 중…";
+    if (s.state == T10S_OFF) n = L"꺼짐"; else if (s.state == T10S_BOOTING) n = L"켜는 중…"; else if (s.state == T10S_INSTALLING) n = L"설치하는 중…";
     else if (s.state == T10S_FAILED) n = L"멈춤: " + wide(s.note); else if (n.empty()) n = NAME;
     if (n.size() > 48) n = n.substr(0, 47) + L"…";
     AppendMenuW(m, MF_GRAYED, 0, escaped(n).c_str());
@@ -321,9 +303,9 @@ static void menu(int x, int y)
     for (int i = 0; i < (int)(sizeof SIZES / sizeof *SIZES); i++) AppendMenuW(z, !mini && size_ == SIZES[i].percent ? MF_CHECKED : 0, M_SIZE + i, SIZES[i].name);
     AppendMenuW(m, MF_POPUP, (UINT_PTR)z, L"크기(&S)");
     AppendMenuW(m, fullvol ? MF_CHECKED : 0, M_FULL, L"켤 때 볼륨 30으로 시작(&V)");
-    AppendMenuW(m, resume ? MF_CHECKED : 0, M_RESUME, L"상태 저장: 다음에 이어서 시작(&E)");
+    AppendMenuW(m, resume ? MF_CHECKED : 0, M_RESUME, L"이어서 시작(&E)");
     AppendMenuW(m, MF_SEPARATOR, 0, 0);
-    AppendMenuW(m, 0, M_MUSIC, L"사용자 폴더 바꾸기(&F)…"); AppendMenuW(m, 0, M_OPEN, L"사용자 폴더 열기(&O)"); AppendMenuW(m, 0, M_CYCLE, L"껐다 켜기 (새 파일 찾기)(&R)"); AppendMenuW(m, 0, M_KEYS, L"사용 안내(&K)");
+    AppendMenuW(m, 0, M_MUSIC, L"사용자 폴더 바꾸기(&F)…"); AppendMenuW(m, 0, M_OPEN, L"사용자 폴더 열기(&O)"); AppendMenuW(m, 0, M_CYCLE, L"껐다 켜기(&R)"); AppendMenuW(m, 0, M_KEYS, L"사용 안내(&K)");
     AppendMenuW(m, MF_SEPARATOR, 0, 0);
     AppendMenuW(m, 0, M_MIN, L"최소화(&N)"); AppendMenuW(m, 0, M_QUIT, L"종료(&X)");
     SetForegroundWindow(wnd); TrackPopupMenu(m, TPM_RIGHTBUTTON, x, y, 0, wnd, 0); DestroyMenu(m);
@@ -347,7 +329,7 @@ static void command(int id)
     case M_OPEN: ShellExecuteW(wnd, L"open", music.c_str(), 0, 0, SW_SHOWNORMAL); break;
     case M_ADD: add_firmware(); break;
     case M_CYCLE: player_cycle(); break;
-    case M_KEYS: MessageBoxW(wnd, L"방향키: 위 / 아래 / 왼쪽 / 오른쪽\nEnter, Space: 확인\nEsc, Backspace: 뒤로\nM, Tab: 메뉴\nP: 전원 (3초쯤 누르면 꺼지고, 꺼졌을 때 누르면 켜짐)\nH: 홀드\n\n오른쪽 옆 스위치의 아래쪽이 전원, 위쪽이 홀드입니다.\n버튼을 누른 채 끌면 손가락을 미끄러뜨린 것처럼 다음 버튼으로 옮겨 갑니다.\n버튼이 아닌 곳을 끌면 창이 움직이고, 두 번 누르면 미니 모드로 바뀝니다.\n켜져 있는 동안 폴더에 넣은 파일은 껐다 켜야 기기에 보입니다.", L"t10emu " VERSION, MB_OK); break;
+    case M_KEYS: MessageBoxW(wnd, L"방향키: 위 / 아래 / 왼쪽 / 오른쪽\nEnter, Space: 확인\nEsc, Backspace: 뒤로\nM, Tab: 메뉴\nP: 전원 (길게)\nH: 홀드\n\n오른쪽 옆 스위치의 아래쪽이 전원, 위쪽이 홀드입니다.\n버튼을 누른 채 끌면 손가락을 미끄러뜨린 것처럼 다음 버튼으로 옮겨 갑니다.\n버튼이 아닌 곳을 끌면 창이 움직이고, 두 번 누르면 미니 모드로 바뀝니다.\n켜져 있는 동안 폴더에 넣은 파일은 껐다 켜야 기기에 보입니다.", L"t10emu " VERSION, MB_OK); break;
     case M_MIN: ShowWindow(wnd, SW_MINIMIZE); break;
     case M_QUIT: DestroyWindow(wnd); break;
     }
@@ -422,7 +404,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR args, int)
         put(L"music", music);
     }
     memdc = CreateCompatibleDC(0); dpi = GetDpiForWindow(wnd); RECT wa, sc; POINT at = { x, y }; monitor(at, &wa, &sc);
-    if (size_ < 50 || size_ > 400) { size_ = 75; for (int k : { 100, 125, 150 }) if (756 * k / 100 * dpi / 96 <= wa.bottom - wa.top) size_ = k; }        /* first time: as large as fits */
+    { bool known = false; for (auto &q : SIZES) known |= q.percent == size_; if (!known) { size_ = 100; for (int k : { 200, 300, 400 }) if (756 * k / 100 <= wa.bottom - wa.top) size_ = k; } }        /* first time: as large as fits with even dots */
     for (auto &q : pix) q = 0xFF000000;
     set_size();
     if (place()) ; else if (mini) corner(at); else move((wa.left + wa.right - win.cx) / 2, (wa.top + wa.bottom - win.cy) / 2);

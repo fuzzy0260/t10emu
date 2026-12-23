@@ -32,7 +32,7 @@ int t10_track(t10 *m, t10track *t)
     const char *fw = t10_firmware(m); int32_t d = 0; uint8_t s = 0; int known = 0; const struct vars *v = fw && strstr(fw, "MTP") ? &MTP : &MSC;
     memset(t, 0, sizeof *t);
     for (int i = 0; fw && i < (int)(sizeof MOVE / sizeof *MOVE); i++) if (!strncmp(fw, MOVE[i].version, 5)) { d = MOVE[i].move; known = 1; }
-    if (!known || t10_read(m, v->state + d, &s, 1) || !s) return 0;
+    if (!known || t10_read(m, v->state + d, &s, 1) || !s || t10_screen(m) == T10_SCREEN_GOODBYE) return 0;       /* the goodbye picture is a film too, "prg" */
     t->state = s;
     t->elapsed_ms = word(m, v->elapsed + d); t->total_ms = word(m, v->total + d);
     t->index = word(m, v->index + d); t->count = word(m, v->count + d);
@@ -40,4 +40,12 @@ int t10_track(t10 *m, t10track *t)
     t->kbps = word(m, v->kbps + d); if (t->kbps > 5000) t->kbps = (t->kbps + 500) / 1000;           /* AAC: bits per second */
     text(m, v->title + d, t->title); text(m, v->artist + d, t->artist); text(m, v->album + d, t->album); text(m, v->file + d, t->file);
     return 1;
+}
+
+int t10_screen(t10 *m)
+{
+    static const struct { const char *version; uint32_t msc, mtp; } AT[] = { {"V3.03", 0x203378CC, 0x2033790C}, {"V3.06", 0x203379E4, 0x20337A2C}, {"V3.07", 0x20337A04, 0x20337A4C} };
+    const char *fw = t10_firmware(m);
+    for (int i = 0; fw && i < (int)(sizeof AT / sizeof *AT); i++) if (!strncmp(fw, AT[i].version, 5)) return (int)word(m, strstr(fw, "MTP") ? AT[i].mtp : AT[i].msc);
+    return -1;
 }

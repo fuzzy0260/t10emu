@@ -4,6 +4,7 @@
  * memory (directories, anything the player wrote) or the host file it belongs to (own / oidx). A file whose clusters all
  * still belong to its host file, in order, is untouched; everything else is exported by u5f_commit.
  */
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "u5folder.h"
@@ -16,7 +17,9 @@
 #define EOC 0x0FFFFFFFu
 #define NAMEMAX 780                                          /* 255 UTF-16 units in UTF-8, and a NUL */
 
-typedef struct { char *host, *fat; uint32_t size, first; int64_t mtime; uint8_t dir, seen; } node;
+typedef struct { char *host, *fat; uint32_t size, first; int64_t mtime, was[2]; uint8_t dir, seen; } node;
+/* was: the times the file had before the player rewrote it. Android's shared storage sometimes shows a replaced file with
+   the old file's time, at once or minutes later (seen on a Galaxy S23 Ultra, Android 16), so that is not a change. */
 typedef struct { char *path; uint32_t size; int64_t mtime; uint8_t dir, attr; } item;
 typedef struct { char name[NAMEMAX]; uint8_t sfn[11], attr; uint32_t first, size, slot0, slot1; } dent;
 typedef struct { char *path; uint32_t first, size; uint8_t dir; int node; } entry;
@@ -26,7 +29,7 @@ struct u5f {
     uint8_t res[RSV * SEC], mbr[SEC];
     uint32_t *fat, *fat2, *own, *oidx; uint8_t **pg;                /* by cluster number; own = node + 1 */
     node *nodes; int nnodes, cnodes;
-    item *items; int nitems, citems, dry;
+    item *items; int nitems, citems, dry; char why[200];
     entry *ents; int nents, cents;
 };
 
@@ -445,10 +448,11 @@ int u5f_sync_end(u5f *f)
     qsort(map, (size_t)n, sizeof *map, by_host);
     for (i = 0; i < f->nitems; i++) {
         int64_t dt; t = &f->items[i]; d = known(map, n, t->path);
-        if (d) { dt = d->mtime - t->mtime; if (d->dir == t->dir && (t->dir || (d->size == t->size && dt <= 2 && dt >= -2))) { d->seen = 1; continue; } }
+        if (d) { dt = d->mtime - t->mtime; if (d->dir == t->dir && (t->dir || (d->size == t->size && ((dt <= 2 && dt >= -2) || (d->was[0] && t->mtime == d->was[0]) || (d->was[1] && t->mtime == d->was[1]))))) { d->seen = 1; continue; } }
+        if (!diff) snprintf(f->why, sizeof f->why, "%.120s: size %u time %lld, was %lld %lld", t->path, t->size, (long long)t->mtime, d ? (long long)d->size : -1LL, d ? (long long)d->mtime : -1LL);
         todo[i] = 1; diff++;
     }
-    for (i = 0; i < n; i++) if (!map[i]->seen) diff++;       /* a changed file counts twice; only zero or not matters */
+    for (i = 0; i < n; i++) if (!map[i]->seen) { if (!diff) snprintf(f->why, sizeof f->why, "%.120s: gone", map[i]->host); diff++; }       /* a changed file counts twice; only zero or not matters */
     if (!f->dry && diff) {
         for (i = n - 1; i >= 0; i--) if (!map[i]->seen) { remove_from_drive(f, map[i]); drop_node(map[i]); }      /* children sort after their folder */
         for (i = 0; i < f->nitems && !full; i++) if (todo[i]) { r = add_item(f, &f->items[i]); if (r < 0) full = 1; }
@@ -457,6 +461,8 @@ int u5f_sync_end(u5f *f)
     free(map); free(todo); drop_items(f);
     return full ? -1 : diff;
 }
+
+const char *u5f_sync_why(const u5f *f) { return f->why; }
 
 /* ------------------------------------------------------------------ drive -> folder */
 static int find_fat(const u5f *f, const char *p, int dir) { int i; for (i = 0; i < f->nnodes; i++) if (f->nodes[i].host && f->nodes[i].dir == dir && !strcmp(f->nodes[i].fat, p)) return i; return -1; }
@@ -510,7 +516,7 @@ static int export_file(u5f *f, entry *e, int k, char *host)
     {
         node *d = &f->nodes[k]; char *p = dup(e->path); if (!p) return 1;
         if (d->host != host) free(d->host);
-        free(d->fat); d->host = host; d->fat = p; d->size = e->size; d->mtime = mt; d->first = e->first; d->dir = 0; d->seen = 1;
+        free(d->fat); d->host = host; d->fat = p; d->size = e->size; if (d->mtime && d->mtime != mt) { d->was[1] = d->was[0]; d->was[0] = d->mtime; } d->mtime = mt; d->first = e->first; d->dir = 0; d->seen = 1;
         if (e->size) own_chain(f, k);
     }
     return 0;
@@ -616,7 +622,8 @@ uint8_t *u5f_save(const u5f *f, uint32_t *len)
     put32(&o, (uint32_t)f->nnodes);
     for (k = 0; k < f->nnodes; k++) {
         const node *d = &f->nodes[k]; puts_(&o, d->host ? d->host : ""); puts_(&o, d->fat ? d->fat : "");
-        put32(&o, d->size); put32(&o, d->first); put32(&o, (uint32_t)d->mtime); put32(&o, (uint32_t)((uint64_t)d->mtime >> 32)); put32(&o, d->dir);
+        put32(&o, d->size); put32(&o, d->first); put32(&o, (uint32_t)d->mtime); put32(&o, (uint32_t)((uint64_t)d->mtime >> 32)); put32(&o, d->dir | (d->was[0] ? 2u : 0));
+        if (d->was[0]) put(&o, d->was, sizeof d->was);
     }
     put32(&o, 0x444E4535);
     if (o.bad) { free(o.p); return 0; }
@@ -644,6 +651,7 @@ u5f *u5f_load(const u5fhost *h, const uint8_t *data, uint32_t len)
     n = take32(&s); if (n > 1000000) s.bad = 1;
     for (i = 0; i < n && !s.bad; i++) {
         node d; memset(&d, 0, sizeof d); d.host = takes(&s); d.fat = takes(&s); d.size = take32(&s); d.first = take32(&s); d.mtime = take32(&s); d.mtime |= (int64_t)((uint64_t)take32(&s) << 32); d.dir = (uint8_t)take32(&s);
+        if (d.dir & 2) { const uint8_t *w = take(&s, sizeof d.was); if (w) memcpy(d.was, w, sizeof d.was); d.dir &= 1; }
         if (!d.host || !d.fat || grow((void **)&f->nodes, &f->cnodes, f->nnodes + 1, sizeof(node))) { free(d.host); free(d.fat); s.bad = 1; break; }
         if (!d.host[0]) { free(d.host); free(d.fat); d.host = d.fat = 0; }
         f->nodes[f->nnodes++] = d;

@@ -40,7 +40,6 @@ import android.widget.ImageButton;
 import android.widget.LinearLayout;
 import android.widget.PopupMenu;
 import android.widget.TextView;
-import android.widget.Toast;
 import java.io.File;
 import java.io.IOException;
 import java.text.DecimalFormat;
@@ -182,7 +181,7 @@ public final class MainActivity extends Activity implements Choreographer.FrameC
             step(l, R.string.pick_zip, v -> pickZip());
         }
     }
-    private void pickZip() { startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/zip").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true), ZIP); }
+    private void pickZip() { startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true), ZIP); }
 
     @Override protected void onActivityResult(int req, int res, Intent d) {
         if (res != RESULT_OK || d == null) return;
@@ -259,15 +258,15 @@ public final class MainActivity extends Activity implements Choreographer.FrameC
         d.setBackgroundColor(0xFF2A2C30);
         text.setOrientation(LinearLayout.VERTICAL);
         song = new TextView(this);
-        song.setTextColor(0xFFE4E6EA); song.setTextSize(14); song.setMaxLines(2); song.setEllipsize(TextUtils.TruncateAt.END);
+        song.setTextColor(0xFFE4E6EA); song.setTextSize(14); song.setLines(2); song.setGravity(Gravity.BOTTOM); song.setEllipsize(TextUtils.TruncateAt.END);
         info = new TextView(this);
         info.setTextColor(0xFF9AA0A8); info.setTextSize(11); info.setSingleLine(); info.setEllipsize(TextUtils.TruncateAt.END);
         text.addView(song); text.addView(info);
         bar.setGravity(Gravity.CENTER_VERTICAL);
         bar.addView(text, new LinearLayout.LayoutParams(0, -2, 1));
         bar.addView(tools());
-        bar.setPadding(dp(16), 0, dp(4), 0);
-        l.addView(bar, new LinearLayout.LayoutParams(-1, dp(62)));
+        bar.setPadding(dp(16), dp(4), dp(4), dp(6));
+        l.addView(bar, new LinearLayout.LayoutParams(-1, -2));             // always three lines high, whatever the phone's font size
         l.addView(d, new LinearLayout.LayoutParams(-1, 0, 1));
         l.setOnApplyWindowInsetsListener((v, i) -> {
             android.graphics.Insets s = i.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
@@ -350,15 +349,13 @@ public final class MainActivity extends Activity implements Choreographer.FrameC
                 case 5:
                     Setup.setFullVolume(this, !Setup.fullVolume(this));
                     Native.startVolume(Setup.startVolume(this));
-                    Toast.makeText(this, Setup.fullVolume(this) ? R.string.volume_on : R.string.volume_off, Toast.LENGTH_LONG).show();
                     break;
                 case 6: Setup.setPip(this, !Setup.pip(this)); updatePip(); break;
                 case 7:
                     Setup.setResume(this, !Setup.resume(this));
-                    Toast.makeText(this, Setup.resume(this) ? R.string.resume_on : R.string.resume_off, Toast.LENGTH_LONG).show();
                     break;
                 case 8: chooseVersion(); break;
-                case 9: PlayerService.press(Native.POWER, off ? 200 : 4000); break;
+                case 9: if (off) Native.powerCycle(); else PlayerService.press(Native.POWER, 4000); break;
                 case 10: PlayerService.press(Native.HOLD, 0); break;
                 case 4: PlayerService.halt(this); finishAndRemoveTask(); break;
             }
@@ -437,7 +434,7 @@ public final class MainActivity extends Activity implements Choreographer.FrameC
         }
         @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
             float k = Math.min((float) w / Lcd.W, (float) h / Lcd.H);
-            if (!fill && k >= 1 && Math.floor(k) >= k * 0.93f) k = (float) Math.floor(k);           // whole pixels where that costs little
+            if (k >= 1) k = (float) Math.floor(k);                 // whole pixels for each dot: sharp and even
             int pw = Math.round(k * Lcd.W), ph = Math.round(k * Lcd.H);
             at.set((w - pw) / 2, (h - ph) / 2, (w - pw) / 2 + pw, (h - ph) / 2 + ph);
             paint.setFilterBitmap(k != Math.floor(k));

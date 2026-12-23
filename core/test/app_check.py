@@ -104,7 +104,8 @@ class App:
 
 
 with open(os.path.join(ROOT, "design", "assets", "layout.json"), encoding="utf-8") as f:
-    LAYOUT = json.load(f)["scales"]["x1"]
+    LAYOUTS = json.load(f)["scales"]
+LAYOUT = LAYOUTS["x1"]
 MAP = np.array(Image.open(os.path.join(ROOT, "design", "assets", "x1", "button_map.png")).convert("L"))
 OUT = sys.argv[1] if len(sys.argv) > 1 else None
 
@@ -168,12 +169,19 @@ def main(d):
         time.sleep(0.5)
         m = a.shot("mini")
         check("미니 모드", m.shape[:2] == (328, 248) and m[4:-4, 4:-4].std() > 20, str(m.shape))
-        a.msg(0x111, M_SIZE + 3)
-        time.sleep(0.5)
-        b = a.shot("x1.5")
-        k = b.shape[1] / s.shape[1]
-        check("크기 바꾸기", abs(k - 1.5) < 0.02 and screen(b).std() > 20, str(b.shape))
-        a.msg(0x111, M_SIZE + 1)
+        def lcd(k):                              # 유리 반사가 덮지 않는 화면 왼쪽 아래. 가로 0~100, 세로 100~320 점
+            b, r = a.shot("size%g" % k), LAYOUTS["x%g" % k]["screen"]
+            return b.shape, b[r["y"] + int(100 * k):r["y"] + int(320 * k), r["x"]:r["x"] + int(100 * k)]
+        a.msg(0x111, M_SIZE)
+        time.sleep(1)
+        one = lcd(1)[1]
+        for i, k in ((3, 2), (2, 1.5)):
+            a.msg(0x111, M_SIZE + i)
+            time.sleep(1)
+            shape, b = lcd(k)
+            n = [np.minimum(((np.arange(int(c * k)) + 0.5) / k).astype(int), c - 1) for c in (220, 100)]
+            check(f"{k}배에서 점이 섞이지 않음", b.std() > 20 and np.array_equal(b, one[n[0]][:, n[1]]), str(shape))
+        a.msg(0x111, M_SIZE)
         was = a.title()
         log = os.path.join(d, "t10emu.log")
         check("종료", a.close() == 0)
@@ -182,7 +190,9 @@ def main(d):
         a.key(ord("P"), hold=3.5)
         o = a.shot("off")
         check("전원 끄기: 화면과 불이 꺼짐", a.title() == "t10emu - V3.06 MSC" and screen(o).std() < 8 and a.area(o, "ok") < 12, f"{screen(o).std():.1f} {a.area(o, 'ok'):.1f}")
-        a.key(ord("P"))
+        a.key(ord("P"), hold=0.3)
+        check("짧게 누르면 켜지지 않음", screen(a.shot()).max() < 60)
+        a.key(ord("P"), hold=1.0)
         time.sleep(7)
         check("다시 켜기", screen(a.shot()).std() > 20)
         a.msg(0x111, M_FW)                       # 목록의 첫 번째: V3.07 MSC Chaplin

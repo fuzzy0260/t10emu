@@ -18,4 +18,8 @@ typedef struct t10track {
 /* Returns 1 if a song is loaded (playing or paused), 0 if not (all cleared). Call between t10_run calls. */
 U5API int t10_track(t10 *m, t10track *t);
 
+/* Which screen the firmware shows (T10_SCREEN_* or another number), or -1 if this firmware is not known. */
+enum { T10_SCREEN_MAIN = 5, T10_SCREEN_LIST = 7, T10_SCREEN_MUSIC = 10, T10_SCREEN_POPUP = 16, T10_SCREEN_GOODBYE = 21 };
+U5API int t10_screen(t10 *m);
+
 #endif
