@@ -1,0 +1,23 @@
+# Samsung firmware and anything extracted from it: not ours to distribute
+firmware/*
+!firmware/README.md
+*.ROM
+*.rom
+*.RSC
+*.rsc
+*.bin
+extracted/
+
+# personal data, drive images, machine snapshots
+data/
+profile/
+*.vhd
+*.snap
+
+# generated output
+screens/
+build/
+dist/
+*.log
+__pycache__/
+*.pyc
