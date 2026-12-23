@@ -156,6 +156,7 @@ final class DeviceView extends View implements MainActivity.Display {
         draw(c, held == Native.POWER ? "switch_power" : hold ? "switch_hold" : "switch");
         if (!off) c.drawBitmap(lcd.bitmap, null, screen, zoom == 1 && screen.width() % Lcd.W == 0 ? sharp : smooth);
         for (int k = 0; k < 7; k++) if (light[k] > 0 && lights[k] != null) { glow.setAlpha(light[k]); c.drawBitmap(lights[k], null, spots[k], glow); }
+        if (!off) c.clipOutRect(screen);                  // no glare over the picture: it would look hazy
         draw(c, "glare");
     }
     private void draw(Canvas c, String n) { c.drawBitmap(pictures.get(n), null, places.get(n), smooth); }

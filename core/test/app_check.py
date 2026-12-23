@@ -169,9 +169,9 @@ def main(d):
         time.sleep(0.5)
         m = a.shot("mini")
         check("미니 모드", m.shape[:2] == (328, 248) and m[4:-4, 4:-4].std() > 20, str(m.shape))
-        def lcd(k):                              # 유리 반사가 덮지 않는 화면 왼쪽 아래. 가로 0~100, 세로 100~320 점
+        def lcd(k):                              # 화면 전체. 유리 반사도 겹치지 않아야 한다
             b, r = a.shot("size%g" % k), LAYOUTS["x%g" % k]["screen"]
-            return b.shape, b[r["y"] + int(100 * k):r["y"] + int(320 * k), r["x"]:r["x"] + int(100 * k)]
+            return b.shape, b[r["y"]:r["y"] + int(320 * k), r["x"]:r["x"] + int(240 * k)]
         a.msg(0x111, M_SIZE)
         time.sleep(1)
         one = lcd(1)[1]
@@ -179,7 +179,7 @@ def main(d):
             a.msg(0x111, M_SIZE + i)
             time.sleep(1)
             shape, b = lcd(k)
-            n = [np.minimum(((np.arange(int(c * k)) + 0.5) / k).astype(int), c - 1) for c in (220, 100)]
+            n = [np.minimum(((np.arange(int(c * k)) + 0.5) / k).astype(int), c - 1) for c in (320, 240)]
             check(f"{k}배에서 점이 섞이지 않음", b.std() > 20 and np.array_equal(b, one[n[0]][:, n[1]]), str(shape))
         a.msg(0x111, M_SIZE)
         was = a.title()

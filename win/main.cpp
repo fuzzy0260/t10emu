@@ -138,7 +138,9 @@ static void render()
     memcpy(bits, base.data(), base.size() * 4);
     if (!off) for (size_t y = 0; y < cy.size(); y++) for (size_t x = 0; x < cx.size(); x++) bits[(sy0 + y) * win.cx + sx0 + x] = pix[cy[y] * W + cx[x]];
     for (size_t i = 0; i < lamp.size(); i++) if (lamp[i] && info.light[lamp[i] - 1]) bits[i] = over(bits[i], fade(keys[i], info.light[lamp[i] - 1]));
-    for (size_t i = 0; i < glare.size(); i++) if (glare[i]) bits[i] = over(bits[i], glare[i]);
+    for (int y = 0; y < win.cy; y++) for (int x = 0; x < win.cx; x++) {        /* the glare is on the glass, but not over a picture: it would look hazy */
+        size_t i = (size_t)y * win.cx + x; if (glare[i] && (off || (size_t)(x - sx0) >= cx.size() || (size_t)(y - sy0) >= cy.size())) bits[i] = over(bits[i], glare[i]);
+    }
     show();
 }
 
