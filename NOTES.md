@@ -9,15 +9,47 @@
 | SoC | Telechips TCC7801 | [확인] S1, S2 |
 | CPU | ARM926EJ-S + ARM946E-S, 200 MHz급 | [확인] S2 |
 | 내부 SRAM | 96 KB | [확인] S2 |
-| SDRAM | Eorex EM488M3244LBA | [확인] S1. 용량 32 MB는 품번으로 본 [추정] |
-| NAND | Samsung K9LAG08U0M | [확인] S1. 용량별 모델 차이는 [미확인] |
-| 코덱 | Wolfson WM1806 | [확인] S1, S2 |
+| SDRAM | Eorex EM488M3244LBA | [확인] S1, S10. 32 MB, 32비트, 주소 0x20000000 |
+| NAND | 부품표의 QB 모델은 K9LAG08U0M(16 Gbit), AB 모델은 K9HBG08U1M(32 Gbit) | [확인] S10 |
+| 코덱 | Wolfson WM1808 | [확인] S10의 회로도와 부품표. S1, S2에는 WM1806으로 되어 있음 |
 | 블루투스·FM | Broadcom BCM2048 | [확인] S1 |
-| LCD | 320×240 | 사용자 제보. 패널과 제어 칩은 [미확인] |
-| 입력 | 터치 방향 패드, 전원/홀드 스위치 | [확인] S8. 터치 칩은 [미확인] |
+| LCD | 2.0" 320×240, RGB 6:6:6, 패널 TS-200L-001A | [확인] S10. 패널 제어 칩은 [미확인] |
+| 입력 | 터치 패드, 전원/홀드 스위치, 리셋 버튼 | [확인] S10. 터치 칩은 [미확인] |
 
-S1에 서비스 매뉴얼 PDF(약 8.6 MB, 회로도 포함이라고 적혀 있음)가 첨부되어 있다. 아직 받지 않았다.
-GPIO 배선, LCD, 터치 칩을 확인할 때 가장 먼저 볼 자료다.
+서비스 매뉴얼(S10)은 `ref/service_manual/`에 있다(Git 제외, 57쪽). 아래는 회로도에서 읽은 내용이다.
+
+### 1-1. 부트 모드 배선 (매뉴얼 7-4쪽)
+
+| 핀 | 배선 | 뜻 (같은 쪽의 표) |
+|---|---|---|
+| XA[1:0] | 둘 다 GND = 00 | **ARM926 Only** (11이면 두 코어 모두) |
+| XA2 | GND = 0 | Normal Speed |
+| XA[6:3] + HXD[3:0] | 0001 + 0010 | NAND에서 부팅, 실패하면 USB |
+| HXD2 | PWR_IN_CPU와 EXT_PWR의 AND | 둘 다 1이면 USB 부팅(FWDN 복구 모드) |
+
+보조 CPU(ARM946)는 꺼진 채로 부팅한다. 펌웨어가 나중에 켤 가능성은 남아 있다 [미확인]. ROM에서 확인할 것.
+
+### 1-2. CPU 핀 연결 (매뉴얼 7-5쪽)
+
+| 기능 | 신호 → 핀 |
+|---|---|
+| LCD 데이터 | RED LPD17~12, GREEN LPD11~6, BLUE LPD5~0, DE LBIAS, PCLK LCK, HSYNC LHS, VSYNC LVS |
+| LCD 제어 | RST CCKO/GPIO9, CS CPWDN, 클럭·데이터 SCLK1·SDA1(I2C1 핀), STATUS MMC1_D5, DETECT MMC1_MS_D3 |
+| 백라이트 | LED_CTL GPIO26 → AAT3151 EN/SET |
+| 터치 | T_CLK CCK, T_DATA CPD7, T_ACK CVS |
+| 전원/홀드 | PWR_IN_CPU EINT2, HOLD(액티브 로우) CHS, 전원 유지 PWR_ON GPIO2 |
+| 오디오 | BCLK, LRCK, MCLK, DAO, DAI. 코덱 제어는 I2C0(SCLK0, SDA0), MUTE GPIO4 |
+| 이어폰 감지 | HP_DET(액티브 로우) GPIO27 |
+| 블루투스 | UART0(흐름 제어 포함), BT_RST CPD5, BT_WAKE MMC1_D4 |
+| 시리얼 | UART1 TX/RX → 24핀 커넥터 14/13번. 로그 출력 후보 [추정] |
+| 외부 전원 | EXT_PWR EINT3, AIN1, GPIOD22 |
+| 배터리 | BATT_LEV AIN0 |
+| RTC | RTC_INT EINT0, PMWKUP, CPD2 |
+| 클럭 | 12 MHz, 32.768 kHz |
+
+- LCD 패널은 두 종류이며 LCD_DETECT로 구분한다: AUO = 연결 없음(풀업, 1), E-LITECOM = GND(0). 에뮬레이터는 한쪽 값으로 고정하면 된다.
+- 터치 패드는 부품표에 `YP-T10, K3, K5` 공용으로 적혀 있다. 터치 칩은 클럭·데이터·ACK 3선이며 통신 규약은 펌웨어에서 알아내야 한다.
+- 핀 이름과 GPIO 포트·비트 번호의 대응은 아직 정리하지 않았다.
 
 ## 2. 업데이트 파일
 
@@ -25,7 +57,9 @@ GPIO 배선, LCD, 터치 칩을 확인할 때 가장 먼저 볼 자료다.
 - [확인] 배포본에 따라 이름이 `T10J.rom`, `T10J.rsc`다(S7).
 - [확인] 파일을 기기 루트에 복사하고 USB를 분리한 뒤 켜면 설치된다. 3~4회 켜야 끝났다는 사용자 글이 있다(S7).
 - [미확인] ROM이 암호화되어 있는지.
-- [추정] RSC는 UI 그림과 글꼴 등의 리소스다.
+- [확인] 설치 중 화면에 Font, Image, AUI Upgrading이 차례로 나온다(S10). 공장용 도구 FWDN은 ROM과 함께 `*.FNT`, `*.AUI`, `*.IMG`를 쓴다(S10).
+- [추정] 따라서 RSC에는 글꼴, 그림, 효과음(AUI)이 들어 있을 가능성이 높다.
+- [확인] 빈 NAND에도 FWDN으로 ROM과 위 파일들을 넣어 기기를 되살릴 수 있다(S10). 이때 블루투스 주소는 따로 텍스트 파일로 넣는다.
 
 ### Telechips "dual CRC" 형식 (S2, S4)
 
@@ -73,9 +107,9 @@ NAND 관리 구조(TNFTL)는 D2 기준으로 일부 분석되어 있다(S9). 처
 ## 4. 위험 요소 (큰 순서)
 
 1. **ROM 암호화**: 암호화되어 있고 키를 구할 수 없으면 업데이트 파일만으로는 진행할 수 없다.
-2. **보조 CPU(ARM946E-S)**: 펌웨어가 쓰면 두 CPU의 실행과 통신을 함께 재현해야 한다. 공개 자료가 거의 없다.
-3. **동영상 가속기**: 공개된 레지스터 자료를 찾지 못했다. 처음에는 제외한다.
-4. **NAND에만 있는 데이터**: 일련번호, DRM 키, 공장 설정, 블루투스 주소 등.
+2. **동영상 가속기**: 공개된 레지스터 자료를 찾지 못했다. 처음에는 제외한다.
+3. **보조 CPU(ARM946E-S)**: 꺼진 채로 부팅하므로(1-1) 위험이 줄었다. 펌웨어가 나중에 켜면 두 CPU의 실행과 통신을 함께 재현해야 한다.
+4. **NAND에만 있는 데이터**: 일련번호, DRM 키, 공장 설정, 블루투스 주소 등. 복구 절차(2절)로 보아 부팅에 꼭 필요하지는 않을 것으로 본다 [추정].
 5. **부트 ROM 함수**: 펌웨어가 호출하면 직접 구현해야 한다.
 6. **속도**: U5보다 화면이 크고 CPU가 하나 더 있다. 특히 폰에서 확인이 필요하다.
 
@@ -104,3 +138,4 @@ NAND 관리 구조(TNFTL)는 D2 기준으로 일부 분석되어 있다(S9). 처
 - S7 https://forum.mp3store.pl/topic/32596-samsung-t10-firmware/
 - S8 https://en.wikipedia.org/wiki/Samsung_T10
 - S9 https://www.rockbox.org/wiki/TelechipsNAND
+- S10 YP-T10 서비스 매뉴얼. https://www.rockbox.org/wiki/pub/Main/SamsungYPT10/service_manual_YP-T10.pdf (8,841,596바이트, SHA-256 540bed2bcd17cd1dfdaf50a6a64a0849ff53214bb16e53fe5ff0ebfa801079f1)

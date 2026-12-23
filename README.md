@@ -26,6 +26,7 @@ Samsung YP-T10 MP3 플레이어(Telechips **TCC7801**, 320×240 LCD)를 소프�
 
 - `NOTES.md`: 하드웨어, 펌웨어 형식, 위험 요소, 출처
 - `firmware/`: 업데이트 파일을 두는 곳 (Git 제외)
+- `ref/`: 서비스 매뉴얼 등 참고 문서 (Git 제외, 출처는 NOTES.md)
 
 ## 관련 프로젝트
 
