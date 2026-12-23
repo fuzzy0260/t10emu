@@ -21,7 +21,7 @@ Samsung YP-T10 MP3 플레이어(Telechips **TCC7801**, 320×240 LCD)를 소프�
 | 7. 사진, 텍스트 | 완료 |
 | 7-1. 게임, V3.03~V3.07, UI 10종 | 완료 |
 | 8. 음성 녹음 | 완료: PC 마이크 입력, MP3로 저장 |
-| 9. 동영상 | SVI(MPEG-4 + MP3) 완료, WMV는 아직 안 됨 |
+| 9. 동영상 | 완료: SVI(MPEG-4 + MP3), WMV(WMV3 Simple Profile + WMA) |
 
 ## 실행
 
@@ -60,7 +60,7 @@ python tools\play.py
 
 오른쪽 옆 스위치도 동작합니다. 아래쪽(P)을 3초쯤 누르고 있으면 꺼지고, 다시 누르면 켜집니다. 위쪽(H)을 누르면 홀드가 걸리거나 풀립니다. 버튼을 누른 채 끌면 손가락을 미끄러뜨린 것처럼 다음 버튼으로 옮겨 갑니다. 기기에서 녹음하는 동안에만 PC의 기본 마이크를 열며, `-M`을 붙이면 마이크를 쓰지 않습니다.
 
-동영상은 `.svi`(320x240 이하 MPEG-4 Simple Profile + MP3를 담은 AVI)만 재생됩니다. 재생 중에는 기기를 눕혀 보는 방향으로 나옵니다.
+동영상은 320x240 이하의 `.svi`(MPEG-4 Simple Profile + MP3를 담은 AVI)와 `.wmv`(WMV3 Simple Profile, 영상 385kbps 이하 + WMA)가 재생됩니다. 다른 WMV는 기기가 거절합니다. 재생 중에는 기기를 눕혀 보는 방향으로 나옵니다.
 
 이후 `data\user\`가 기기의 드라이브입니다. 켜기 전에 넣은 파일이 기기에 보이고, 기기에서 바뀐 내용은 끌 때 폴더에 반영됩니다.
 
@@ -77,6 +77,7 @@ python tools\play.py
 - `core/`: C 에뮬레이터 코어. `t10mach.c`가 TCC7801, `u5cpu.c`는 u5emu에서 복사한 ARM926 코어(메모리 영역 한도만 8→24)
 - `core/u5folder.c`, `core/t10store.py`: PC 폴더 드라이브(u5emu에서 복사)와 숨은 영역
 - `core/t10m4v.c`: MPEG-4 Simple Profile 디코더. 보조 CPU(ARM946)와 동영상 가속기가 하던 일을 대신합니다 (NOTES.md 2-11)
+- `core/t10vc1.c`: WMV3(VC-1) Simple Profile 디코더. 부호표는 펌웨어에서 읽습니다
 - `core/t10bt.c`: 블루투스 칩의 명령 응답만 흉내 내는 모델
 - `NOTES.md`: 하드웨어, 펌웨어 형식, 위험 요소, 출처
 - `design/`: 기기 그림 에셋과 그리는 코드

@@ -1,8 +1,10 @@
-"""동영상 확인: 시험 화면(색 막대)과 1000Hz 소리가 든 SVI를 재생해 화면, 프레임 수, 소리, 일시정지, 끝까지 재생을 본다.
+"""동영상 확인: 시험 화면(색 막대)과 1000Hz 소리가 든 SVI와 WMV를 각각 재생해 화면, 프레임 수, 소리, 일시정지, 끝까지 재생을 본다.
 사용법: python core/test/video_check.py [data 폴더]   (T10.RSC가 설치되어 있어야 한다. 사본에서 실행한다)
-video.svi는 ffmpeg로 만든 320x240 15fps 8초 MPEG-4 Simple Profile + MP3 파일이다."""
+video.svi는 ffmpeg로 만든 320x240 15fps 8초 MPEG-4 Simple Profile + MP3 파일이고,
+video.wmv는 같은 화면을 Windows 코덱으로 만든 WMV3 Simple Profile + WMA 파일이다. 두 파일을 동시에 확인한다."""
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -27,21 +29,21 @@ def check(name, ok, note=""):
     print("OK  " if ok else "FAIL", name, note)
 
 
-def main():
+def main(name):
     src = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "data")
     tmp = tempfile.mkdtemp(prefix="t10vid")
     try:
         for f in ("drive.state", "hidden.img"):
             shutil.copy(os.path.join(src, f), tmp)
         os.makedirs(os.path.join(tmp, "user", "Video"))
-        shutil.copy(os.path.join(HERE, "video.svi"), os.path.join(tmp, "user", "Video"))
+        shutil.copy(os.path.join(HERE, name), os.path.join(tmp, "user", "Video"))
         store = Storage(tmp)
         faults, why, heard, frames, odd = [], set(), [], [], []
 
         def trace(k, a, v, pc, t):
             if k in "XD":
                 faults.append((k, hex(a), hex(pc)))
-            elif k == "V" and a == 3:                  # 프레임 하나를 푼 결과: 0 = I, 1 = P, 음수 = 오류
+            elif k == "V" and a in (3, 5):                  # 프레임 하나를 푼 결과(3 = SVI, 5 = WMV): 0 = I, 1 = P, 음수 = 오류
                 frames.append((t / TPS, v))
             elif k == "G":
                 odd.append(hex(a))
@@ -105,7 +107,7 @@ def main():
         print(f"재생 중 속도: 실제 기기의 {speed:.1f}배")
         store.close()
         if os.environ.get("SHOT"):
-            compose(m).save(os.environ["SHOT"])
+            compose(m).save(os.environ["SHOT"] + name[-3:] + ".png")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print("실패", bad)
@@ -114,4 +116,12 @@ def main():
 
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
-    sys.exit(main())
+    if "FILE" in os.environ:
+        sys.exit(main(os.environ["FILE"]))
+    todo = [(f, subprocess.Popen([sys.executable, *sys.argv], env={**os.environ, "FILE": f}, stdout=subprocess.PIPE))
+            for f in ("video.svi", "video.wmv")]
+    total = 0
+    for f, p in todo:
+        print(f"[{f}]\n" + p.communicate()[0].decode("utf-8"), end="")
+        total += p.returncode
+    sys.exit(total)

@@ -2,6 +2,7 @@
 #include "t10mach.h"
 #include "t10bt.h"
 #include "t10m4v.h"
+#include "t10vc1.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -15,7 +16,7 @@ struct t10 {
     const struct fw *fw;                     /* known firmware version, or NULL: no idle skipping and no storage */
     u5cpu *cpu;
     uint8_t *sdram, itcm[0x1000], low[0x10000], sram[0x18000], dtcm[0x2000], sram2[0x10000], brom[0x2000], vmt[0xC000];
-    struct region rg[7];
+    struct region rg[8];
     uint64_t skipped;                       /* ticks added while waiting for an interrupt */
     /* register file for blocks without a model: 64 KiB per block */
     uint32_t *page[0x10000 >> 4];           /* index = (pa >> 12) & 0xFFFF compressed, see slot() */
@@ -36,7 +37,7 @@ struct t10 {
     struct { uint8_t scl, sda, on, shift, byte[3]; int bit, n; uint8_t reg[256]; } wm;      /* codec on the I2C bus of port A */
     int16_t *mic; uint32_t micw, micr;      /* microphone samples waiting to be recorded: same kind of ring */
     int16_t *pcm; uint32_t pcmw, pcmr;      /* samples sent to the codec: ring of PCM_FRAMES stereo frames, counters */
-    struct { t10m4v *m4v; uint32_t tx, cmd, reply[8]; int ntx, nreply; uint64_t due; } sub;      /* second CPU: mailbox and what runs in its place */
+    struct { t10m4v *m4v; t10vc1 *vc1; uint32_t base, tx, cmd, reply[8]; int ntx, nreply; uint64_t due; } sub;      /* second CPU: mailbox and what runs in its place */
     uint32_t watch[64]; int nwatch;
     t10_disk_fn disk; void *dud; uint32_t dsec;
     t10_trace_fn trace; void *tud;
@@ -331,15 +332,22 @@ static void dma_done(t10 *m)
     *c |= 8; if (!(*c & 2)) *c &= ~1u;       /* bit 3: finished, bit 1: go on */
     dma_irq(m); dma_arm(m, m->dmanext);
 }
-/* ---- second CPU (ARM946). Its program is not executed: the MPEG-4 decoder the firmware loads into SRAM is recognised and
- * replaced by t10m4v. Commands arrive one word at a time through the mailbox at 0xF4000000, parameters and results in the
+/* ---- second CPU (ARM946). Its program is not executed: the firmware loads an MPEG-4 or a WMV decoder into SRAM; they are
+ * recognised and replaced by t10m4v and t10vc1. Commands arrive one word at a time through the mailbox at 0xF4000000, parameters and results in the
  * shared memory at 0xA0000000 (NOTES.md 2-11). ---- */
 #define SUB_BASE 0x10008000u
+#define WMV_BASE 0x10004000u
+#define WMV_HELLO 0x100u
 #define SUB_FRAME (T10_TPS / 125)            /* time per picture: 8 ms [guess] */
 static uint32_t word(t10 *m, uint32_t a);
 static void put(t10 *m, uint32_t a, uint32_t v, int n);
 static void sub_irq(t10 *m) { irq_line(m, 8, m->sub.nreply > 0); }
-static void sub_reset(t10 *m) { m->sub.ntx = m->sub.nreply = 0; m->sub.due = 0; t10m4v_reset(m->sub.m4v); sub_irq(m); }
+static int sub_is_wmv(t10 *m) { return m->sub.base == WMV_BASE && word(m, WMV_BASE) == 0xEA000016 && word(m, WMV_BASE + 0x18) == 0xEA00099F; }
+static void sub_reset(t10 *m, uint32_t start)
+{
+    m->sub.base = start; m->sub.ntx = m->sub.nreply = 0; m->sub.due = 0; t10m4v_reset(m->sub.m4v); t10vc1_reset(m->sub.vc1); sub_irq(m);
+    if (start == WMV_BASE) { m->sub.cmd = WMV_HELLO; m->sub.due = now(m) + T10_TPS / 1000; }   /* this program reports that it is running */
+}
 static int sub_is_m4v(t10 *m)
 {
     return word(m, SUB_BASE) == 0xEA000016 && word(m, SUB_BASE + 0x18) == 0xEA000E2E && word(m, SUB_BASE + 0x4BC) == 0xE59F1770;
@@ -348,12 +356,38 @@ static void sub_start(t10 *m)                /* a command is complete */
 {
     if (!m->sub.ntx) return;
     m->sub.ntx = 0;
-    if (!sub_is_m4v(m)) return;              /* another program: no answer, the firmware gives up after a while */
-    m->sub.cmd = m->sub.tx; m->sub.due = now(m) + (m->sub.cmd == 3 ? SUB_FRAME : T10_TPS / 10000);
+    int wmv = sub_is_wmv(m);
+    if (!wmv && !sub_is_m4v(m)) return;      /* another program: no answer, the firmware gives up after a while */
+    m->sub.cmd = m->sub.tx; m->sub.due = now(m) + (m->sub.cmd == (wmv ? 5u : 3u) ? SUB_FRAME : T10_TPS / 10000);
     u5_request_stop(m->cpu);
+}
+static void wmv_done(t10 *m)
+{
+    enum { ARG = 0xA0000038, STATE = ARG + 4 };
+    uint32_t cmd = m->sub.cmd, hdr = word(m, ARG + 0x18); int r;
+    if (cmd == WMV_HELLO) { put(m, STATE, 0x10, 2); m->sub.reply[0] = 1; m->sub.nreply = 1; }
+    else if (cmd == 1) {                     /* sequence header */
+        uint8_t sc[4]; int w = (int)word(m, hdr + 0xC), h = (int)word(m, hdr + 0x10);
+        for (int i = 0; i < 4; i++) sc[i] = (uint8_t)(word(m, ARG + 0x10) >> 8 * i);
+        r = t10vc1_start(m->sub.vc1, sc, w, h);
+        if (!r) { put(m, hdr + 0xC, (uint32_t)(w + 15) & ~15u, 4); put(m, hdr + 0x10, (uint32_t)(h + 15) & ~15u, 4); }
+        put(m, STATE, r ? 0xC : 0xB, 2); m->sub.reply[0] = 1; m->sub.nreply = 1;
+        if (m->trace) m->trace(m->tud, 'V', cmd, (uint32_t)r, word(m, ARG + 0x10), now(m));
+    } else if (cmd == 5) {                   /* one picture */
+        uint32_t len = word(m, ARG + 0x20), n = word(m, hdr + 0xC) * word(m, hdr + 0x10);
+        uint8_t *in = phys(m, word(m, ARG + 0x1C), len), *tab = phys(m, word(m, ARG + 0x40), T10VC1_TABLES), *cur[3];
+        for (int i = 0; i < 3; i++) cur[i] = phys(m, word(m, ARG + 0x24 + i * 4), n >> (i ? 2 : 0));
+        r = in && tab && cur[0] && cur[1] && cur[2] ? t10vc1_decode(m->sub.vc1, tab, in, len, cur) : -1;
+        put(m, STATE, r < 0 ? 0xE : 0xF, 2); if (r >= 0) put(m, ARG + 0x48, (uint32_t)r, 4);
+        m->sub.reply[0] = 4; m->sub.reply[1] = r < 0 ? 0xFFFFFFFFu : 1; m->sub.nreply = 2;
+        if (m->trace) m->trace(m->tud, 'V', cmd, (uint32_t)r, len, now(m));
+    } else { put(m, STATE, cmd == 2 ? 0x11 : 0x13, 2); return; }
+    sub_irq(m);
 }
 static void sub_done(t10 *m)
 {
+    if (sub_is_wmv(m)) { m->sub.due = 0; wmv_done(m); return; }
+    if (m->sub.cmd == WMV_HELLO) { m->sub.due = now(m) + T10_TPS / 1000; return; }       /* still being copied */
     enum { IN = 0xA0000000, ARG = 0xA0000038, RES = 0xA0000074 };
     uint32_t cmd = m->sub.cmd, rep = cmd, used = 0, len = word(m, IN + 4); int w, h, prof, r;
     uint8_t *cur[3], *ref[3], *in = phys(m, word(m, IN), len);
@@ -528,7 +562,7 @@ static void wr32(t10 *m, uint32_t pa, uint32_t v)
     case 0xF6000070: if (v & 1) { blit(m, v); *slot(m, pa) = v & ~0x08200001u; } break;       /* done at once */
     case 0xF4000000: m->sub.tx = v; m->sub.ntx++; break;
     case 0xF4000040: if (v & 0x20) sub_start(m); break;                       /* the sender has finished writing */
-    case 0xF3005004: sub_reset(m); break;                                    /* where the second CPU starts: set while it is in reset */
+    case 0xF3005004: sub_reset(m, v); break;                                    /* where the second CPU starts: set while it is in reset */
     case 0xF0040110: case 0xF0040124: if (!(v & 1)) m->rxpos = 0; break;
     case 0xF3002028: case 0xF300202C: case 0xF3002030: case 0xF3002034: case 0xF3002038: case 0xF300203C: case 0xF3002040:
         m->rtcset[(pa - 0xF3002028) >> 2] = v; m->rtcdirty |= 1 << ((pa - 0xF3002028) >> 2); break;
@@ -705,7 +739,7 @@ t10 *t10_new(const uint8_t *rom, uint32_t size)
 {
     t10 *m = calloc(1, sizeof *m);
     if (!m || size > SDRAM_SIZE) { free(m); return NULL; }
-    m->sdram = calloc(1, SDRAM_SIZE); m->seen = calloc(1, 0x100000); m->pcm = calloc(PCM_FRAMES, 4); m->mic = calloc(PCM_FRAMES, 4); m->sub.m4v = t10m4v_new(); m->cpu = u5_new();
+    m->sdram = calloc(1, SDRAM_SIZE); m->seen = calloc(1, 0x100000); m->pcm = calloc(PCM_FRAMES, 4); m->mic = calloc(PCM_FRAMES, 4); m->sub.m4v = t10m4v_new(); m->sub.vc1 = t10vc1_new(); m->cpu = u5_new();
     memcpy(m->sdram, rom, size);
     u5_set_mmio(m->cpu, mmio_rd, mmio_wr, m);
     u5_set_hle(m->cpu, on_watch, m);
@@ -716,7 +750,8 @@ t10 *t10_new(const uint8_t *rom, uint32_t size)
     m->rg[4] = (struct region){0xE0000000, sizeof m->brom, m->brom};
     m->rg[5] = (struct region){0xF7008000, 0x4000, m->vmt + 0x8000};
     m->rg[6] = (struct region){0x10100000, sizeof m->sram2, m->sram2};       /* audio DMA buffers; the real wiring is unknown */
-    for (int i = 0; i < 7; i++) u5_map_ram(m->cpu, m->rg[i].base, m->rg[i].size, m->rg[i].p);
+    m->rg[7] = (struct region){0x002A0000, 0x10000, m->sram};       /* the same SRAM under another address: the WMV program is written to 0x2A4000 and started at 0x10004000 */
+    for (int i = 0; i < 8; i++) u5_map_ram(m->cpu, m->rg[i].base, m->rg[i].size, m->rg[i].p);
     for (uint32_t a = 0x20000000; a < 0x30000000; a += SDRAM_SIZE) u5_map_ram(m->cpu, a, SDRAM_SIZE, m->sdram);  /* mirrored */
     for (int i = 0; i < NTIMER; i++) m->tm[i].next = UINT64_MAX;
     for (int i = 0; i < 32; i++) m->prio[i] = (uint8_t)i;
@@ -736,7 +771,7 @@ void t10_free(t10 *m)
 {
     if (!m) return;
     for (int i = 0; i < (int)(sizeof m->page / sizeof *m->page); i++) free(m->page[i]);
-    u5_free(m->cpu); free(m->sdram); free(m->seen); free(m->pcm); free(m->mic); t10m4v_free(m->sub.m4v); free(m);
+    u5_free(m->cpu); free(m->sdram); free(m->seen); free(m->pcm); free(m->mic); t10m4v_free(m->sub.m4v); t10vc1_free(m->sub.vc1); free(m);
 }
 u5cpu *t10_cpu(t10 *m) { return m->cpu; }
 const char *t10_firmware(const t10 *m) { return m->fw ? m->fw->name : NULL; }
@@ -764,7 +799,7 @@ int t10_run(t10 *m, uint64_t ticks)
 static uint8_t *phys(t10 *m, uint32_t pa, uint32_t n)
 {
     if (pa >= 0x20000000 && pa < 0x30000000) { pa &= SDRAM_SIZE - 1; return n <= SDRAM_SIZE - pa ? m->sdram + pa : NULL; }
-    for (int i = 0; i < 7; i++) if (pa >= m->rg[i].base && pa - m->rg[i].base < m->rg[i].size && n <= m->rg[i].size - (pa - m->rg[i].base)) return m->rg[i].p + (pa - m->rg[i].base);
+    for (int i = 0; i < 8; i++) if (pa >= m->rg[i].base && pa - m->rg[i].base < m->rg[i].size && n <= m->rg[i].size - (pa - m->rg[i].base)) return m->rg[i].p + (pa - m->rg[i].base);
     return NULL;
 }
 int t10_read(t10 *m, uint32_t pa, void *dst, uint32_t n) { uint8_t *p = phys(m, pa, n); if (!p) return -1; memcpy(dst, p, n); return 0; }
