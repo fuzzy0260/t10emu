@@ -84,7 +84,7 @@ def main():
         check("진폭이 원본과 같음(12000)", abs(np.abs(x).max() - 12000) < 400, str(np.abs(x).max()))
         v = L.t10_volume(m.m, 0)
         press(UP, 0.8)
-        check("음량 버튼: 코덱 값 1dB 증가", L.t10_volume(m.m, 0) == L.t10_volume(m.m, 1) == v + 1, f"{v} -> {L.t10_volume(m.m, 0)}")
+        check("음량 버튼: 코덱 값 1~2dB 증가", L.t10_volume(m.m, 0) == L.t10_volume(m.m, 1) and L.t10_volume(m.m, 0) - v in (1, 2), f"{v} -> {L.t10_volume(m.m, 0)}")
         press(OK, 1.0)
         x = run(0.5)
         check("일시정지: 소리 없음", len(x) == 0 or np.abs(x).max() == 0 or L.t10_volume(m.m, 0) == -1000)

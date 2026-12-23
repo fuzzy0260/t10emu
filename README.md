@@ -34,6 +34,7 @@ python core\test\storage_check.py
 python core\test\touch_check.py
 python core\test\play_check.py
 python core\test\format_check.py
+python core\test\rate_check.py
 python core\test\viewer_check.py
 python core\test\record_check.py
 python core\test\video_check.py
