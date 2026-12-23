@@ -12,8 +12,8 @@ struct region { uint32_t base, size; uint8_t *p; };
 
 struct t10 {
     u5cpu *cpu;
-    uint8_t *sdram, itcm[0x1000], low[0x10000], sram[0x18000], dtcm[0x2000], brom[0x2000], vmt[0xC000];
-    struct region rg[6];
+    uint8_t *sdram, itcm[0x1000], low[0x10000], sram[0x18000], dtcm[0x2000], sram2[0x10000], brom[0x2000], vmt[0xC000];
+    struct region rg[7];
     uint64_t skipped;                       /* ticks added while waiting for an interrupt */
     /* register file for blocks without a model: 64 KiB per block */
     uint32_t *page[0x10000 >> 4];           /* index = (pa >> 12) & 0xFFFF compressed, see slot() */
@@ -26,6 +26,10 @@ struct t10 {
     uint32_t ext[5];                        /* levels driven into the GPIO pins from outside, ports A..E */
     uint16_t adc[8]; uint8_t adcq[8]; int nadc;   /* channel levels (10 bit), finished conversions */
     t10bt bt; uint32_t dll, ier, rxpos, thre; uint64_t txend;     /* UART0: divisor latch, interrupt enable, DMA write position, "transmitter empty" pending, end of transmission */
+    struct { uint16_t reg[1024], ptr; uint8_t shift, addr, scl, sda; int bit, nbyte, state; } tp;     /* touch chip on I2C */
+    int64_t clock; uint32_t rtcset[7]; int rtcdirty;      /* seconds at tick 0; values being set */
+    int idle;                               /* the scheduler found nothing to run */
+    uint32_t dmapos; uint64_t dmanext;      /* GDMA channel 0 -> I2S: read position in the buffer, end of the current block */
     uint32_t watch[64]; int nwatch;
     t10_disk_fn disk; void *dud; uint32_t dsec;
     t10_trace_fn trace; void *tud;
@@ -100,6 +104,95 @@ static void tm_arm(t10 *m, int i)
     m->tm[i].next = (m->tm[i].cfg & 1) && t > 0 && ref ? m->tm[i].t0 + (uint64_t)(ref * t) + 1 : UINT64_MAX;
 }
 static void tm_irq(t10 *m) { irq_line(m, 6, (m->tireq & 0x3F) != 0); }
+/* ---- real-time clock 0xF3002000: BCD second, minute, hour, date, weekday, month, year from +0x28 ---- */
+int64_t t10_clock(const t10 *m) { return m->clock + (int64_t)(now(m) / T10_TPS); }
+void t10_set_clock(t10 *m, int64_t s) { m->clock = s - (int64_t)(now(m) / T10_TPS); }
+static uint32_t bcd(uint32_t v) { return v % 10 | v / 10 % 10 << 4 | v / 100 % 10 << 8 | v / 1000 % 10 << 12; }
+static int unbcd(uint32_t v) { return (int)((v & 15) + (v >> 4 & 15) * 10 + (v >> 8 & 15) * 100 + (v >> 12 & 15) * 1000); }
+static int64_t days(int y, int mo, int d)    /* since 1970-01-01 */
+{
+    y -= mo <= 2;
+    return 365LL * y + y / 4 - y / 100 + y / 400 + (153 * (mo + (mo > 2 ? -3 : 9)) + 2) / 5 + d - 1 - 719468;
+}
+static uint32_t rtc_read(t10 *m, int i)
+{
+    int64_t t = t10_clock(m), d = t / 86400; int y = 1970, mo = 1; uint32_t s = (uint32_t)(t % 86400);
+    if (i == 0) return bcd(s % 60);
+    if (i == 1) return bcd(s / 60 % 60);
+    if (i == 2) return bcd(s / 3600);
+    if (i == 4) return (uint32_t)((d + 4) % 7);              /* 0 = Sunday [guess] */
+    while (days(y + 1, 1, 1) <= d) y++;
+    while (mo < 12 && days(y, mo + 1, 1) <= d) mo++;
+    return bcd(i == 3 ? (uint32_t)(d - days(y, mo, 1) + 1) : i == 5 ? (uint32_t)mo : (uint32_t)y);
+}
+static void rtc_commit(t10 *m)
+{
+    uint32_t v[7];
+    for (int i = 0; i < 7; i++) v[i] = m->rtcdirty >> i & 1 ? m->rtcset[i] : rtc_read(m, i);
+    m->rtcdirty = 0;
+    t10_set_clock(m, days(unbcd(v[6]), unbcd(v[5]), unbcd(v[3])) * 86400 + unbcd(v[2]) * 3600 + unbcd(v[1]) * 60 + unbcd(v[0]));
+}
+
+/* ---- touch chip: I2C slave 0x2C on port 0xF005A060, 16-bit registers, big endian ---- */
+enum { TP_SCL = 1u << 20, TP_ATTN = 1u << 21, TP_SDA = 1u << 31, TP_PORT = 2, TP_BUTTONS = 0x109 };
+enum { TP_IDLE, TP_RX, TP_RXACK, TP_TX, TP_TXACK };
+
+static void tp_drive(t10 *m, uint32_t pin, int level) { if (level) m->ext[TP_PORT] |= pin; else m->ext[TP_PORT] &= ~pin; }
+static void tp_load(t10 *m)                  /* next byte to send */
+{
+    uint16_t v = m->tp.reg[m->tp.ptr & 1023];
+    m->tp.shift = (uint8_t)(m->tp.nbyte & 1 ? v : v >> 8);
+    if (m->tp.nbyte & 1) { if (m->tp.ptr == TP_BUTTONS) tp_drive(m, TP_ATTN, 1); m->tp.ptr++; }
+    m->tp.nbyte++; m->tp.bit = 0;
+}
+static int tp_byte(t10 *m, uint8_t v)        /* received one; 1 = acknowledge */
+{
+    int n = m->tp.nbyte++;
+    if (n == 0) { m->tp.addr = v; return v >> 1 == 0x2C; }
+    if (n == 1) m->tp.ptr = (uint16_t)(v << 8);
+    else if (n == 2) m->tp.ptr |= v;
+    else if (n & 1) m->tp.reg[m->tp.ptr & 1023] = (uint16_t)(v << 8);
+    else { m->tp.reg[m->tp.ptr & 1023] |= v; m->tp.ptr++; }
+    return 1;
+}
+static void tp_pins(t10 *m)                  /* after every change of the port's data or direction */
+{
+    uint32_t dat = *slot(m, 0xF005A060), dir = *slot(m, 0xF005A064), lv = dat | ~dir;      /* released lines are pulled up */
+    uint8_t scl = (lv & TP_SCL) != 0, sda = (lv & TP_SDA) != 0, oscl = m->tp.scl, osda = m->tp.sda;
+    m->tp.scl = scl; m->tp.sda = sda;
+    if (scl && oscl && sda != osda) {        /* start or stop */
+        m->tp.state = sda ? TP_IDLE : TP_RX; m->tp.bit = m->tp.nbyte = 0; m->tp.shift = 0;
+        tp_drive(m, TP_SDA, 1);
+    } else if (scl && !oscl) {               /* rising edge: sample */
+        if (m->tp.state == TP_RX) { m->tp.shift = (uint8_t)(m->tp.shift << 1 | sda); m->tp.bit++; }
+        else if (m->tp.state == TP_TXACK && m->tp.bit == 9) m->tp.bit = sda ? 11 : 10;
+    } else if (!scl && oscl) {               /* falling edge: change the data line */
+        switch (m->tp.state) {
+        case TP_RX:
+            if (m->tp.bit < 8) break;
+            if (tp_byte(m, m->tp.shift)) { tp_drive(m, TP_SDA, 0); m->tp.state = TP_RXACK; } else m->tp.state = TP_IDLE;
+            break;
+        case TP_RXACK:
+            tp_drive(m, TP_SDA, 1); m->tp.bit = 0; m->tp.shift = 0; m->tp.state = TP_RX;
+            if (m->tp.nbyte == 1 && (m->tp.addr & 1)) { m->tp.nbyte = 0; m->tp.state = TP_TX; tp_load(m); tp_drive(m, TP_SDA, m->tp.shift >> 7); }
+            break;
+        case TP_TX:
+            if (++m->tp.bit < 8) tp_drive(m, TP_SDA, m->tp.shift >> (7 - m->tp.bit) & 1);
+            else { tp_drive(m, TP_SDA, 1); m->tp.bit = 9; m->tp.state = TP_TXACK; }
+            break;
+        case TP_TXACK:
+            if (m->tp.bit == 10) { m->tp.state = TP_TX; tp_load(m); tp_drive(m, TP_SDA, m->tp.shift >> 7); } else m->tp.state = TP_IDLE;
+            break;
+        }
+    }
+}
+void t10_touch(t10 *m, uint32_t buttons)
+{
+    if (m->tp.reg[TP_BUTTONS] == (uint16_t)buttons) return;
+    m->tp.reg[TP_BUTTONS] = (uint16_t)buttons;
+    tp_drive(m, TP_ATTN, 0);                 /* until the player reads the state */
+}
+
 /* ---- UART0 with the Bluetooth chip; the player receives through GDMA channel 1 into a 4 KiB ring ---- */
 static void bt_poll(t10 *m)
 {
@@ -107,10 +200,31 @@ static void bt_poll(t10 *m)
     if (!(ctl & 1) || !size || t10_reg(m, 0xF0040100) != 0xF0055000 || !(ring = phys(m, dst, size))) return;
     while (t10bt_recv(&m->bt, &b, 1, now(m))) { ring[m->rxpos] = b; m->rxpos = (m->rxpos + 1) % size; }
 }
+/* ---- GDMA channel 0 feeding the I2S port: one interrupt per block, the source wraps around its buffer ---- */
+#define AUDIO_HZ 44100u                      /* assumed; the DAI clock setting is not decoded yet */
+static uint32_t dma_block(t10 *m)            /* bytes per block */
+{
+    uint32_t c = *slot(m, 0xF0040024);
+    return (*slot(m, 0xF0040020) & 0xFFFF) * (1u << (c >> 6 & 3)) * (1u << (c >> 4 & 3));
+}
+static void dma_irq(t10 *m) { irq_line(m, 23, (*slot(m, 0xF0040024) & 0xC) == 0xC); }
+static void dma_arm(t10 *m, uint64_t from)
+{
+    uint32_t n = dma_block(m);
+    m->dmanext = (*slot(m, 0xF0040024) & 1) && n && *slot(m, 0xF0040010) == 0xF0059020 ? from + (uint64_t)(n / 4) * T10_TPS / AUDIO_HZ : 0;
+}
+static void dma_done(t10 *m)
+{
+    uint32_t *c = slot(m, 0xF0040024), wrap = (~(*slot(m, 0xF0040004) >> 8 | 0xFF000000u) + 1) << 4;      /* source mask in units of 16 bytes: buffer size */
+    m->dmapos += dma_block(m); if (wrap && m->dmapos >= wrap) m->dmapos = 0;
+    *c |= 8; if (!(*c & 2)) *c &= ~1u;       /* bit 3: finished, bit 1: go on */
+    dma_irq(m); dma_arm(m, m->dmanext);
+}
 static void uart_irq(t10 *m) { irq_line(m, 18, m->thre && (m->ier & 2)); }
 static uint64_t next_event(t10 *m)
 {
     uint64_t e = m->txend ? m->txend : UINT64_MAX;
+    if (m->dmanext && m->dmanext < e) e = m->dmanext;
     for (int i = 0; i < NTIMER; i++) if (m->tm[i].next < e) e = m->tm[i].next;
     return e;
 }
@@ -127,6 +241,7 @@ static void events(t10 *m)
     }
     tm_irq(m);
     if (m->txend && m->txend <= n) { m->txend = 0; m->thre = 1; uart_irq(m); }
+    if (m->dmanext && m->dmanext <= n) dma_done(m);
     bt_poll(m);
 }
 
@@ -189,6 +304,9 @@ static uint32_t rd32(t10 *m, uint32_t pa, int *modelled)
     case 0xF0055008: { uint32_t v = m->thre && (m->ier & 2) ? 2 : 1; if (v == 2) { m->thre = 0; uart_irq(m); } return v; }   /* IIR: reading it acknowledges */
     case 0xF0055014: return m->txend ? 0 : 0x60;                       /* LSR: transmitter empty */
     case 0xF0055018: return 0x10;                                     /* MSR: CTS */
+    case 0xF3002028: case 0xF300202C: case 0xF3002030: case 0xF3002034: case 0xF3002038: case 0xF300203C: case 0xF3002040:
+        return rtc_read(m, (int)(pa - 0xF3002028) >> 2);
+    case 0xF004000C: return *slot(m, 0xF0040000) + m->dmapos;          /* current DMA source */
     case 0xF004011C: return *slot(m, 0xF0040110) + m->rxpos;           /* current DMA destination */
     }
     if (pa == 0xF300600C) return 8;          /* chip check: library id written to +0, every library expects 8 back */
@@ -203,6 +321,13 @@ static uint32_t rd32(t10 *m, uint32_t pa, int *modelled)
 
 static void wr32(t10 *m, uint32_t pa, uint32_t v)
 {
+    if (pa == 0xF0040024) {                  /* writing bit 3 clears it */
+        uint32_t old = *slot(m, pa);
+        *slot(m, pa) = (v & ~8u) | (v & 8 ? 0 : old & 8);
+        dma_irq(m);
+        if ((v & 1) != (old & 1)) { m->dmapos = 0; dma_arm(m, now(m)); u5_request_stop(m->cpu); }
+        return;
+    }
     *slot(m, pa) = v;
     if (pa >= 0xF3003000 && pa < 0xF3003060) {
         int i = (pa >> 4) & 7;
@@ -224,6 +349,9 @@ static void wr32(t10 *m, uint32_t pa, uint32_t v)
         u5_request_stop(m->cpu); } break;
     case 0xF0055004: if (!(*slot(m, 0xF005500C) & 0x80)) { if ((v & 2) && !(m->ier & 2) && !m->txend) m->thre = 1; m->ier = v; uart_irq(m); } break;
     case 0xF0040110: case 0xF0040124: if (!(v & 1)) m->rxpos = 0; break;
+    case 0xF3002028: case 0xF300202C: case 0xF3002030: case 0xF3002034: case 0xF3002038: case 0xF300203C: case 0xF3002040:
+        m->rtcset[(pa - 0xF3002028) >> 2] = v; m->rtcdirty |= 1 << ((pa - 0xF3002028) >> 2); break;
+    case 0xF3002000: if (!(v & 3) && m->rtcdirty) rtc_commit(m); break;       /* write access ends */
     case 0xF3001000: m->ien = v; irq_update(m); break;
     case 0xF3001004: m->creq &= ~v; irq_update(m); break;
     case 0xF300100C: m->sel = v; break;
@@ -240,6 +368,7 @@ static void wr32(t10 *m, uint32_t pa, uint32_t v)
         uint32_t *d = slot(m, pa & ~0x1Fu), k = pa & 0x1F;
         if (k == 0x8) *d |= v; else if (k == 0xC) *d &= ~v; else if (k == 0x10) *d ^= v;
     }
+    if ((pa & ~0x1Fu) == 0xF005A060) tp_pins(m);
 }
 
 static int is_io(uint32_t pa) { return pa >= 0xF0000000u || (pa >= 0x80000000u && pa < 0x80100000u) || (pa >= 0xB0000000u && pa < 0xB0010000u); }
@@ -269,9 +398,16 @@ static void mmio_wr(void *ud, uint32_t pa, uint32_t v, int size, int *fail)
 
 /* ---- watch points: report and carry on ---- */
 static int disk_hle(t10 *m, uint32_t pc);
+/* Scheduler's idle loop (V3.06): spins until one of two words changes, which only an interrupt can do. */
+enum { IDLE_LOOP = 0x20286864, IDLE_HISR = 0x21165444, IDLE_TASK = 0x21165420, IDLE_CODE = 0xE5920000 };
+static uint32_t word(t10 *m, uint32_t a) { uint8_t *p = phys(m, a, 4); uint32_t v = 0; if (p) memcpy(&v, p, 4); return v; }
 static int on_watch(u5cpu *c, uint32_t pc, void *ud)
 {
     t10 *m = ud;
+    if (pc == IDLE_LOOP) {
+        if (!word(m, IDLE_HISR) && !word(m, IDLE_TASK)) { m->idle = 1; u5_request_stop(c); }
+        return 0;
+    }
     for (int i = 0; i < m->nwatch; i++)
         if (m->watch[i] == pc) { if (m->trace) m->trace(m->tud, 'H', pc, u5_get_reg(c, 0), u5_get_reg(c, 14), now(m)); break; }
     return m->disk ? disk_hle(m, pc) : 0;
@@ -359,12 +495,16 @@ t10 *t10_new(const uint8_t *rom, uint32_t size)
     m->rg[3] = (struct region){0xA0000000, sizeof m->dtcm, m->dtcm};
     m->rg[4] = (struct region){0xE0000000, sizeof m->brom, m->brom};
     m->rg[5] = (struct region){0xF7008000, 0x4000, m->vmt + 0x8000};
-    for (int i = 0; i < 6; i++) u5_map_ram(m->cpu, m->rg[i].base, m->rg[i].size, m->rg[i].p);
+    m->rg[6] = (struct region){0x10100000, sizeof m->sram2, m->sram2};       /* audio DMA buffers; the real wiring is unknown */
+    for (int i = 0; i < 7; i++) u5_map_ram(m->cpu, m->rg[i].base, m->rg[i].size, m->rg[i].p);
     for (uint32_t a = 0x20000000; a < 0x30000000; a += SDRAM_SIZE) u5_map_ram(m->cpu, a, SDRAM_SIZE, m->sdram);  /* mirrored */
     for (int i = 0; i < NTIMER; i++) m->tm[i].next = UINT64_MAX;
     for (int i = 0; i < 32; i++) m->prio[i] = (uint8_t)i;
     for (int i = 0; i < 8; i++) m->adc[i] = 0x3FF;
+    m->ext[TP_PORT] = TP_SCL | TP_SDA; m->tp.scl = m->tp.sda = 1;       /* ATTN low: the chip reports its power-up */
+    m->clock = days(2008, 6, 1) * 86400;
     t10bt_init(&m->bt, T10_TPS / 1000); m->bt.log = bt_log; m->bt.ud = m;
+    if (word(m, IDLE_LOOP) == IDLE_CODE) u5_hle_add(m->cpu, IDLE_LOOP);
     u5_reset(m->cpu);
     u5_branch(m->cpu, 0x20000000);
     return m;
@@ -384,9 +524,10 @@ int t10_run(t10 *m, uint64_t ticks)
     uint64_t end = now(m) + ticks; int r = U5_STOP_COUNT;
     while (now(m) < end) {
         uint64_t e = next_event(m), stop = e < end ? e : end, t = now(m);
+        m->idle = 0;
         if (stop > t) r = u5_run(m->cpu, stop - t);
         if (r == U5_STOP_BUSERR || r == U5_STOP_PC) return r;
-        if (r == U5_STOP_WFI && !((m->lines | m->creq) & m->ien)) {
+        if ((r == U5_STOP_WFI || m->idle) && !((m->lines | m->creq) & m->ien)) {
             e = next_event(m); stop = e < end ? e : end; t = now(m);
             if (stop > t) m->skipped += stop - t;
         }
@@ -399,7 +540,7 @@ int t10_run(t10 *m, uint64_t ticks)
 static uint8_t *phys(t10 *m, uint32_t pa, uint32_t n)
 {
     if (pa >= 0x20000000 && pa < 0x30000000) { pa &= SDRAM_SIZE - 1; return n <= SDRAM_SIZE - pa ? m->sdram + pa : NULL; }
-    for (int i = 0; i < 6; i++) if (pa >= m->rg[i].base && pa - m->rg[i].base < m->rg[i].size && n <= m->rg[i].size - (pa - m->rg[i].base)) return m->rg[i].p + (pa - m->rg[i].base);
+    for (int i = 0; i < 7; i++) if (pa >= m->rg[i].base && pa - m->rg[i].base < m->rg[i].size && n <= m->rg[i].size - (pa - m->rg[i].base)) return m->rg[i].p + (pa - m->rg[i].base);
     return NULL;
 }
 int t10_read(t10 *m, uint32_t pa, void *dst, uint32_t n) { uint8_t *p = phys(m, pa, n); if (!p) return -1; memcpy(dst, p, n); return 0; }

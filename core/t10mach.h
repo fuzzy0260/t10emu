@@ -24,6 +24,11 @@ U5API uint32_t t10_reg(t10 *m, uint32_t pa);               /* last value of a re
 U5API void     t10_set_reg(t10 *m, uint32_t pa, uint32_t v);
 U5API void     t10_watch(t10 *m, uint32_t pc);             /* trace 'H' (val = r0) each time pc is reached */
 U5API void     t10_pin(t10 *m, int port, int bit, int level);  /* outside level of a GPIO pin; port 0 = A */
+/* touch pad: the buttons being touched. MENU is a guess: no reaction in the main menu or the settings. */
+enum { T10_LEFT = 0x02, T10_BACK = 0x04, T10_UP = 0x08, T10_OK = 0x10, T10_MENU = 0x20, T10_RIGHT = 0x40, T10_DOWN = 0x80 };
+U5API void     t10_touch(t10 *m, uint32_t buttons);
+U5API void     t10_set_clock(t10 *m, int64_t local_seconds);   /* real-time clock, seconds since 1970 in local time; the firmware takes 2005..2030 */
+U5API int64_t  t10_clock(const t10 *m);
 U5API void     t10_adc(t10 *m, int ch, int value);         /* ADC input level, 0..1023; channel 0 = battery */
 /* Storage: the firmware's own NAND driver (V3.06) is replaced at its sector interface.
  * drive 0 = user drive, 1 = hidden area (fonts, images, settings). 512-byte sectors, 0 = ok. */

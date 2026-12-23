@@ -45,6 +45,8 @@ for w in (*LOGS, THREAD_CREATE, *(int(x, 16) for x in a.w)):
 L.t10_pin(m.m, 1, 28, 1)      # 전원 스위치 (GPIOB28)
 L.t10_pin(m.m, 1, 27, 1)      # HOLD 해제 (GPIOB27, 액티브 로우)
 L.t10_pin(m.m, 0, 20, 1)      # 공장용 시리얼 지그 없음 (GPIOA20)
+import time
+L.t10_set_clock(m.m, int(time.time()) - time.altzone if time.localtime().tm_isdst else int(time.time()) - time.timezone)
 store = None
 if a.d:
     from t10store import Storage
