@@ -434,6 +434,7 @@ public final class MainActivity extends Activity implements Choreographer.FrameC
         }
         @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
             float k = Math.min((float) w / Lcd.W, (float) h / Lcd.H);
+            if (fill) { at.set(0, 0, w, h); paint.setFilterBitmap(k < 1); return; }   // the small window has no border, whatever its size
             if (k >= 1) k = (float) Math.floor(k);                 // whole pixels for each dot: sharp and even
             int pw = Math.round(k * Lcd.W), ph = Math.round(k * Lcd.H);
             at.set((w - pw) / 2, (h - ph) / 2, (w - pw) / 2 + pw, (h - ph) / 2 + ph);
