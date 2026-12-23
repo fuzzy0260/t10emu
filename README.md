@@ -18,7 +18,8 @@ Samsung YP-T10 MP3 플레이어(Telechips **TCC7801**, 320×240 LCD)를 소프�
 | 4. 버튼과 터치 입력 | 완료: 터치 버튼 7개 |
 | 5. 저장장치 | 완료: 사용자 드라이브는 PC 폴더, 리소스는 `hidden.img` |
 | 6. 음악 재생 | 완료: MP3, MP2, WMA, OGG, AAC, M4A와 DNSe 음장 |
-| 7. 동영상 | 6단계 뒤에 진행 여부 판단 |
+| 7. 사진, 텍스트 | 완료. 게임은 별도 배포 파일이 필요해 시험 전 |
+| 8. 동영상 | 시작 전 |
 
 ## 실행
 
@@ -31,6 +32,7 @@ python core\test\storage_check.py
 python core\test\touch_check.py
 python core\test\play_check.py
 python core\test\format_check.py
+python core\test\viewer_check.py
 ```
 
 처음 한 번은 `data\user\`에 `T10.RSC`를 복사하고 켭니다. 펌웨어가 설치를 마치면 파일을 지웁니다(`data\trash`로 이동). 그다음 다시 켭니다.
@@ -40,7 +42,7 @@ python tools\boot.py -t 5 -q -d data -s 4.9
 python tools\boot.py -t 3 -q -d data -s 2.9
 ```
 
-뒤의 세 확인(`touch`, `play`, `format`)은 설치가 끝난 뒤에 돌립니다. 설치가 끝나면 창으로 켭니다.
+뒤의 네 확인(`touch`, `play`, `format`, `viewer`)은 설치가 끝난 뒤에 돌립니다. 설치가 끝나면 창으로 켭니다.
 
 ```
 python tools\play.py

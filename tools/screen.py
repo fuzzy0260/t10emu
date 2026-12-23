@@ -12,7 +12,7 @@ LCD = 0xF0000000
 
 
 def layer(m, base):
-    """(활성 비트, 위치, 크기, 주소, RGB 배열) - 565 형식만 지원"""
+    """(위치, 그림) - 565 형식만 지원. 위치는 y << 16 | x"""
     r = lambda o: L.t10_reg(m.m, LCD + base + o)
     size, addr = r(8), r(12)
     w, h = size & 0xFFFF, size >> 16
@@ -38,20 +38,22 @@ def dump(m, path):
 
 
 def compose(m, path=None):
-    """세 레이어를 차례로 겹친 화면. 자홍색(565로 F81F)은 투명으로 본다."""
-    out = None
-    for b in (0x68, 0x8C, 0xB0):
-        x = layer(m, b)
-        if not x:
-            continue
-        a = np.array(x[1])
-        if out is None:
-            out = a
-        elif a.shape == out.shape:
+    """세 레이어를 각자의 위치에 차례로 겹친 화면. 자홍색(565로 F81F)은 투명으로 보고, 빈 곳은 검은색이다."""
+    size = L.t10_reg(m.m, LCD + 0x5C)          # 화면 크기: 높이 << 16 | 너비
+    w, h = size & 0xFFFF, size >> 16
+    ims = [x for x in (layer(m, b) for b in (0x68, 0x8C, 0xB0)) if x]
+    if not ims or not (0 < w <= 1024 and 0 < h <= 1024):
+        return None
+    im = Image.new("RGB", (w, h))
+    for n, (pos, i) in enumerate(ims):
+        at = pos & 0xFFFF, pos >> 16
+        if n:
+            a = np.array(i)
             key = (a[..., 0] == 248) & (a[..., 1] == 0) & (a[..., 2] == 248)
-            out = np.where(key[..., None], out, a)
-    im = Image.fromarray(out) if out is not None else None
-    if im and path:
+            im.paste(i, at, Image.fromarray(np.where(key, 0, 255).astype("u1")))
+        else:
+            im.paste(i, at)
+    if path:
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
         im.save(path)
     return im
