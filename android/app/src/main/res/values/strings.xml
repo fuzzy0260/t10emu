@@ -10,7 +10,6 @@
     <string name="bad_zip">YP-T10 펌웨어가 들어 있는 zip이 아닙니다</string>
     <string name="bad_folder">이 폴더는 쓸 수 없습니다. 폰의 저장공간에 있는 폴더를 고르세요.</string>
     <string name="power">전원</string>
-    <string name="back">뒤로</string>
     <string name="menu">메뉴</string>
     <string name="menu_rescan">껐다 켜기</string>
     <string name="menu_folder">사용자 폴더 바꾸기</string>
@@ -28,8 +27,6 @@
     <string name="pause">일시정지</string>
     <string name="view">기기 모양/큰 화면 바꾸기</string>
     <string name="installing">설치하는 중…</string>
-    <string name="key_menu">기기 메뉴</string>
-    <string name="key_ok">확인</string>
     <string name="hold">홀드</string>
     <string name="menu_version">버전/UI</string>
     <string name="menu_on">전원 켜기</string>
@@ -37,4 +34,5 @@
     <string name="menu_hold">홀드</string>
     <string name="not_installed">%1$s (미설치)</string>
     <string name="add_zip">zip 추가</string>
+    <string name="enlarge">확대</string>
 </resources>

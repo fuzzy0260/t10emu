@@ -14,8 +14,9 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Rect;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
-import android.graphics.drawable.StateListDrawable;
+import android.graphics.drawable.InsetDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -35,7 +36,7 @@ import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.widget.Button;
-import android.widget.GridLayout;
+import android.widget.FrameLayout;
 import android.widget.ImageButton;
 import android.widget.LinearLayout;
 import android.widget.PopupMenu;
@@ -60,7 +61,11 @@ public final class MainActivity extends Activity implements Choreographer.FrameC
     private static final int KEEP_ON = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
     private boolean keeping;
     private Display lcd;
-    private TextView song, info;
+    private DeviceView device;                      // the same as lcd, except in the small window
+    private View bar;
+    private ImageButton lock;
+    private TextView title, info;
+    private boolean large, locked;                  // enlarged; the lock is drawn closed
     private boolean shown, askedMic, askedNotify, importing;
     private int tick;
     private long litAt;
@@ -121,7 +126,7 @@ public final class MainActivity extends Activity implements Choreographer.FrameC
 
     private void build() {
         Choreographer.getInstance().removeFrameCallback(this);
-        lcd = null; song = info = null;
+        lcd = null; title = info = null;
         if (!Setup.ready(this)) { bars(true); setupScreen(); return; }
         File m = Setup.music(this);
         if (!m.isDirectory()) for (String d : new String[] {"Music", "Video", "Pictures", "Texts"}) new File(m, d).mkdirs();
@@ -199,7 +204,7 @@ public final class MainActivity extends Activity implements Choreographer.FrameC
         } else if (req == ZIP) {
             importing = true;
             Choreographer.getInstance().removeFrameCallback(this);
-            lcd = null; song = info = null;
+            lcd = null; title = info = null;
             label(page(), getString(R.string.importing), Color.WHITE, 18);
             Context app = getApplicationContext();
             new Thread(() -> {
@@ -214,117 +219,119 @@ public final class MainActivity extends Activity implements Choreographer.FrameC
 
     // ---- the player
     private void showPlayer() {
-        lcd = null; song = info = null;
+        lcd = device = null; bar = lock = null; title = info = null;
         if (isInPictureInPictureMode()) {
-            Glass view = new Glass(this, true);
+            Glass view = new Glass(this);
             setContentView(view);
             lcd = view;
             return;
         }
-        boolean large = Setup.large(this);
-        if (!large) try { deviceScreen(); } catch (IOException | JSONException e) { Log.e("t10emu", "device screen", e); large = true; }
-        if (large) playerScreen();
+        try { playerScreen(Setup.large(this)); } catch (IOException | JSONException e) { throw new IllegalStateException("pictures of the player", e); }
+        enlarge(large);
         bars(true);
     }
+    /** Enlarged: without the app's bar. A touch on the display or the phone's back button ends it. */
+    private void enlarge(boolean on) {
+        large = on;
+        if (device == null) return;
+        device.enlarge(on);
+        bar.setVisibility(on ? View.GONE : View.VISIBLE);
+    }
+    @SuppressLint("GestureBackNavigation")
+    @SuppressWarnings("deprecation")
+    @Override public void onBackPressed() { if (large && device != null) enlarge(false); else super.onBackPressed(); }
     private void change(View v) {
         Setup.setLarge(this, !Setup.large(this));
         showPlayer();
     }
-    /** The app's own two buttons, kept apart from the player's. */
+    /** The app's own buttons, kept apart from the player's. */
     private LinearLayout tools() {
         LinearLayout l = new LinearLayout(this);
+        tool(l, R.drawable.ic_enlarge, R.string.enlarge, v -> enlarge(true));
         tool(l, R.drawable.ic_view, R.string.view, this::change);
         tool(l, R.drawable.ic_menu, R.string.menu, this::menu);
         return l;
     }
     private void tool(LinearLayout l, int icon, int text, View.OnClickListener c) {
-        ImageButton b = new ImageButton(this);
-        b.setImageResource(icon);
-        b.setContentDescription(getString(text));
-        TypedValue t = new TypedValue();
-        getTheme().resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, t, true);
-        b.setBackgroundResource(t.resourceId);
-        b.setAlpha(0.8f);
+        ImageButton b = icon(icon, text);
         b.setOnClickListener(c);
         l.addView(b, new LinearLayout.LayoutParams(dp(52), dp(52)));
     }
+    private ImageButton icon(int icon, int text) {
+        ImageButton b = new ImageButton(this);
+        b.setImageResource(icon);
+        b.setContentDescription(getString(text));
+        b.setBackground(ripple());
+        b.setAlpha(0.8f);
+        return b;
+    }
+    private Drawable ripple() {
+        TypedValue t = new TypedValue();
+        getTheme().resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, t, true);
+        return getDrawable(t.resourceId);
+    }
 
-    /** The picture of the player, with the song and the app's buttons above it. */
-    private void deviceScreen() throws IOException, JSONException {
-        DeviceView d = new DeviceView(this);
-        LinearLayout l = new LinearLayout(this), bar = new LinearLayout(this), text = new LinearLayout(this);
+    /** The app's bar, and below it the whole player, or only its display and keys. */
+    private void playerScreen(boolean plain) throws IOException, JSONException {
+        DeviceView d = new DeviceView(this, plain, () -> enlarge(false));
+        LinearLayout l = new LinearLayout(this), top = new LinearLayout(this), text = new LinearLayout(this);
         l.setOrientation(LinearLayout.VERTICAL);
         l.setBackgroundColor(0xFF17181A);
-        d.setBackgroundColor(0xFF2A2C30);
+        d.setBackgroundColor(plain ? 0xFF0C0C0E : 0xFF2A2C30);
         text.setOrientation(LinearLayout.VERTICAL);
-        song = new TextView(this);
-        song.setTextColor(0xFFE4E6EA); song.setTextSize(14); song.setLines(2); song.setGravity(Gravity.BOTTOM); song.setEllipsize(TextUtils.TruncateAt.END);
+        title = new TextView(this);
+        title.setTextColor(0xFFE4E6EA); title.setTextSize(14); title.setSingleLine(); title.setEllipsize(TextUtils.TruncateAt.END);
         info = new TextView(this);
-        info.setTextColor(0xFF9AA0A8); info.setTextSize(11); info.setSingleLine(); info.setEllipsize(TextUtils.TruncateAt.END);
-        text.addView(song); text.addView(info);
-        bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.addView(text, new LinearLayout.LayoutParams(0, -2, 1));
-        bar.addView(tools());
-        bar.setPadding(dp(16), dp(4), dp(4), dp(6));
-        l.addView(bar, new LinearLayout.LayoutParams(-1, -2));             // always three lines high, whatever the phone's font size
-        l.addView(d, new LinearLayout.LayoutParams(-1, 0, 1));
+        info.setTextColor(0xFF9AA0A8); info.setTextSize(11); info.setMaxLines(2); info.setEllipsize(TextUtils.TruncateAt.END);
+        text.addView(title); text.addView(info);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.addView(text, new LinearLayout.LayoutParams(0, -2, 1));
+        top.addView(tools());
+        top.setPadding(dp(16), 0, dp(4), 0);
+        l.addView(top, new LinearLayout.LayoutParams(-1, -2));
+        FrameLayout f = new FrameLayout(this);
+        f.addView(d);
+        if (plain) {                                                       // the switch on the side of the player
+            lock = side(f, R.drawable.ic_unlocked, R.string.hold, Native.HOLD, 54);
+            locked = false;
+            side(f, R.drawable.ic_power, R.string.power, Native.POWER, 1);
+        }
+        l.addView(f, new LinearLayout.LayoutParams(-1, 0, 1));
         l.setOnApplyWindowInsetsListener((v, i) -> {
             android.graphics.Insets s = i.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
             v.setPadding(s.left, s.top, s.right, s.bottom);
             return i;
         });
         setContentView(l);
-        lcd = d;
+        bar = top;
+        lcd = device = d;
     }
-
-    /** The display and large keys. */
-    private void playerScreen() {
-        LinearLayout l = page();
-        LinearLayout.LayoutParams end = new LinearLayout.LayoutParams(-2, -2);
-        end.gravity = Gravity.END;
-        l.addView(tools(), end);
-        l.addView(new View(this), new LinearLayout.LayoutParams(1, 0, 1));
-        Glass view = new Glass(this, false);
-        lcd = view;
-        l.addView(view, new LinearLayout.LayoutParams(-1, 0, 100));
-        song = label(l, "", 0xFFE0E0E0, 15);
-        song.setMinLines(2); song.setMaxLines(2);
-        info = label(l, "", 0xFF8FA08F, 12);
-        GridLayout g = new GridLayout(this);
-        g.setColumnCount(3);
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-2, -2);
-        p.topMargin = dp(12);
-        l.addView(g, p);
-        key(g, "↩", Native.BACK, 0, 0).setContentDescription(getString(R.string.back)); key(g, "▲", Native.UP, 0, 1);
-        key(g, "≡", Native.MENU, 0, 2).setContentDescription(getString(R.string.key_menu));
-        key(g, "◀", Native.LEFT, 1, 0); key(g, "●", Native.OK, 1, 1).setContentDescription(getString(R.string.key_ok)); key(g, "▶", Native.RIGHT, 1, 2);
-        key(g, getString(R.string.hold), Native.HOLD, 2, 0).setTextSize(15); key(g, "▼", Native.DOWN, 2, 1); key(g, getString(R.string.power), Native.POWER, 2, 2).setTextSize(15);
-        l.addView(new View(this), new LinearLayout.LayoutParams(1, 0, 1));
-    }
-    private TextView cell(GridLayout g, CharSequence t, int row, int col) {
-        TextView v = new TextView(this);
-        v.setText(t); v.setTextColor(Color.WHITE); v.setTextSize(22); v.setGravity(Gravity.CENTER);
-        StateListDrawable s = new StateListDrawable();
-        s.addState(new int[] {android.R.attr.state_pressed}, round(0xFF6A7078));
-        s.addState(new int[] {}, round(0xFF34373B));
-        v.setBackground(s);
-        GridLayout.LayoutParams p = new GridLayout.LayoutParams(GridLayout.spec(row, GridLayout.CENTER), GridLayout.spec(col, GridLayout.CENTER));
-        p.width = dp(92); p.height = dp(54); p.setMargins(dp(4), dp(4), dp(4), dp(4));
-        g.addView(v, p);
-        return v;
-    }
-    private GradientDrawable round(int c) { GradientDrawable d = new GradientDrawable(); d.setColor(c); d.setCornerRadius(dp(14)); return d; }
-
+    /** Hold or power, in the corner below the menu button. Power works for as long as it is held, like the real one. */
     @SuppressLint("ClickableViewAccessibility")
-    private TextView key(GridLayout g, CharSequence t, int button, int row, int col) {
-        TextView k = cell(g, t, row, col);
-        k.setOnTouchListener((v, e) -> {
+    private ImageButton side(FrameLayout f, int icon, int text, int button, int up) {
+        ImageButton b = icon(icon, text);
+        b.setOnTouchListener((v, e) -> {
             int a = e.getActionMasked();
             if (a == MotionEvent.ACTION_DOWN) { v.setPressed(true); v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY); Native.button(button, true); }
             else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) { v.setPressed(false); Native.button(button, false); }
             return true;
         });
-        return k;
+        FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(dp(52), dp(52), Gravity.BOTTOM | Gravity.END);
+        p.setMarginEnd(dp(4));
+        p.bottomMargin = dp(up);
+        f.addView(b, p);
+        return b;
+    }
+    private void showLock(boolean held) {
+        if (lock == null || held == locked) return;
+        locked = held;
+        lock.setImageResource(held ? R.drawable.ic_locked : R.drawable.ic_unlocked);
+        lock.setAlpha(held ? 1 : 0.8f);
+        if (!held) { lock.setBackground(ripple()); return; }
+        GradientDrawable o = new GradientDrawable();
+        o.setShape(GradientDrawable.OVAL);
+        o.setColor(0xFF3E2E12);
+        lock.setBackground(new InsetDrawable(o, dp(5)));
     }
 
     private void menu(View v) {
@@ -386,6 +393,7 @@ public final class MainActivity extends Activity implements Choreographer.FrameC
         boolean all = tick++ % 12 == 0;
         Native.Status s = new Native.Status(all);
         lcd.refresh(s);
+        showLock(s.held);
         if (!all) return;
         // the phone's screen stays on as long as the player's does; short dark moments between two pictures do not count
         if (s.lit && s.power != Native.OFF) litAt = SystemClock.uptimeMillis();
@@ -393,9 +401,8 @@ public final class MainActivity extends Activity implements Choreographer.FrameC
         if (keep != keeping) { keeping = keep; if (keep) getWindow().addFlags(KEEP_ON); else getWindow().clearFlags(KEEP_ON); }
         on = s.power == Native.ON || s.power == Native.BOOTING;
         updatePip();
-        if (song == null) return;
-        String a = "", b;
-        if (s.loaded && s.power == Native.ON) a = (s.artist.isEmpty() ? s.title : s.artist + " - " + s.title) + "\n" + clock(s.elapsed) + " / " + clock(s.total) + "   " + s.index + "/" + s.count;
+        if (title == null) return;
+        String a = new Native.Version(s.version, true).toString(), b;
         if (s.power == Native.OFF) b = getString(R.string.is_off);
         else if (s.power == Native.FAILED) b = getString(R.string.failed, s.note);
         else if (s.power == Native.INSTALLING) b = getString(R.string.installing);
@@ -406,8 +413,7 @@ public final class MainActivity extends Activity implements Choreographer.FrameC
             if (s.loaded && s.rate > 0) b = new DecimalFormat("0.###", DecimalFormatSymbols.getInstance(Locale.ROOT)).format(s.rate / 1000.0) + " kHz   " + b;
             if (!s.note.isEmpty()) b += "   " + s.note;
         }
-        if (a.isEmpty()) a = new Native.Version(s.version, true).toString();
-        if (!a.contentEquals(song.getText())) song.setText(a);
+        if (!a.contentEquals(title.getText())) title.setText(a);
         if (!b.contentEquals(info.getText())) info.setText(b);
         if (s.recording && !askedMic && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             askedMic = true;
@@ -416,29 +422,22 @@ public final class MainActivity extends Activity implements Choreographer.FrameC
         }
     }
     @Override public void onRequestPermissionsResult(int req, String[] p, int[] r) { if (req == MIC && r.length > 0) Native.allowMic(r[0] == PackageManager.PERMISSION_GRANTED); }
-    private static String clock(int ms) { return String.format(Locale.ROOT, "%d:%02d", ms / 60000, ms / 1000 % 60); }
-
-    /** The display alone, as large as fits. */
+    /** The display alone, for the small window. It has no border, whatever its size. */
     private static final class Glass extends View implements Display {
         private final Lcd lcd = new Lcd();
-        private final boolean fill;
         private boolean off;
         private final Rect at = new Rect();
         private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
 
-        Glass(Context c, boolean fill) { super(c); this.fill = fill; setBackgroundColor(fill ? Color.BLACK : Color.TRANSPARENT); }
+        Glass(Context c) { super(c); setBackgroundColor(Color.BLACK); }
         @Override public Rect glass() { return new Rect(at); }
         @Override public void refresh(Native.Status s) {
             boolean o = s.power == Native.OFF || s.power == Native.INSTALLING;
             if (lcd.refresh() || o != off) { off = o; invalidate(); }
         }
         @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
-            float k = Math.min((float) w / Lcd.W, (float) h / Lcd.H);
-            if (fill) { at.set(0, 0, w, h); paint.setFilterBitmap(k < 1); return; }   // the small window has no border, whatever its size
-            if (k >= 1) k = (float) Math.floor(k);                 // whole pixels for each dot: sharp and even
-            int pw = Math.round(k * Lcd.W), ph = Math.round(k * Lcd.H);
-            at.set((w - pw) / 2, (h - ph) / 2, (w - pw) / 2 + pw, (h - ph) / 2 + ph);
-            paint.setFilterBitmap(k != Math.floor(k));
+            at.set(0, 0, w, h);
+            paint.setFilterBitmap(w < Lcd.W || h < Lcd.H);
         }
         @Override protected void onDraw(Canvas c) {
             if (off) c.drawRect(at, BLACK); else c.drawBitmap(lcd.bitmap, null, at, paint);
