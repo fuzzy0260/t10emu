@@ -423,12 +423,15 @@ public final class MainActivity extends Activity implements Choreographer.FrameC
         else if (s.power == Native.BOOTING) b = getString(R.string.booting);
         else {
             b = getString(R.string.speed, s.speed);
-            if (s.loaded && s.kbps > 0) b = s.kbps + " kbps   " + b;
-            if (s.loaded && s.rate > 0) b = new DecimalFormat("0.###", DecimalFormatSymbols.getInstance(Locale.ROOT)).format(s.rate / 1000.0) + " kHz   " + b;
+            if (s.loaded && s.kbps > 0) b = s.kbps + " kbps  " + b;
+            if (s.loaded && s.rate > 0) b = new DecimalFormat("0.###", DecimalFormatSymbols.getInstance(Locale.ROOT)).format(s.rate / 1000.0) + " kHz  " + b;
             if (!s.note.isEmpty()) b += "   " + s.note;
         }
         if (!a.contentEquals(title.getText())) title.setText(a);
-        if (!b.contentEquals(info.getText())) info.setText(b);
+        if (!b.contentEquals(info.getText())) {
+            info.setMaxLines(s.note.isEmpty() ? 1 : 2);             // one line, so that the player below never moves; messages may be longer
+            info.setText(b);
+        }
         if (s.recording && !askedMic && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             askedMic = true;
             stay();
