@@ -2,6 +2,7 @@
  * The emulator belongs to the thread; Java only queues button events and reads copies of the results. */
 #include <aaudio/AAudio.h>
 #include <android/log.h>
+#include <dlfcn.h>
 #include <jni.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -47,13 +48,19 @@ static aaudio_data_callback_result_t play(AAudioStream *st, void *ud, void *buf,
 }
 static void gone(AAudioStream *st, void *ud, aaudio_result_t e) { (void)st; (void)ud; (void)e; atomic_store(&G.broken, 1); }     /* e.g. headphones unplugged */
 static void close_out(void) { if (G.out) { AAudioStream_requestStop(G.out); AAudioStream_close(G.out); G.out = 0; } }
+/* since Android 9; without them the phone takes the same usage by default */
+static void hint(AAudioStreamBuilder *b, const char *fn, int32_t v)
+{
+    void (*f)(AAudioStreamBuilder *, int32_t); *(void **)&f = dlsym(RTLD_DEFAULT, fn);
+    if (f) f(b, v);
+}
 static void open_out(uint32_t rate)
 {
     AAudioStreamBuilder *b; aaudio_result_t r;
     close_out(); atomic_store(&G.rd, atomic_load(&G.wr)); atomic_store(&G.playing, 0); atomic_store(&G.broken, 0); G.rate = rate; G.prefill = rate / 4;         /* 0.25 s: covers the pause while the state is saved */
     if (AAudio_createStreamBuilder(&b)) return;
     AAudioStreamBuilder_setFormat(b, AAUDIO_FORMAT_PCM_I16); AAudioStreamBuilder_setChannelCount(b, 2); AAudioStreamBuilder_setSampleRate(b, (int32_t)rate);
-    AAudioStreamBuilder_setUsage(b, AAUDIO_USAGE_MEDIA); AAudioStreamBuilder_setContentType(b, AAUDIO_CONTENT_TYPE_MUSIC);
+    hint(b, "AAudioStreamBuilder_setUsage", AAUDIO_USAGE_MEDIA); hint(b, "AAudioStreamBuilder_setContentType", AAUDIO_CONTENT_TYPE_MUSIC);
     AAudioStreamBuilder_setPerformanceMode(b, AAUDIO_PERFORMANCE_MODE_POWER_SAVING);
     AAudioStreamBuilder_setDataCallback(b, play, 0); AAudioStreamBuilder_setErrorCallback(b, gone, 0);
     r = AAudioStreamBuilder_openStream(b, &G.out); AAudioStreamBuilder_delete(b);
@@ -84,7 +91,7 @@ static void s_mic(void *ud, int16_t *p, uint32_t n, uint32_t rate)
         AAudioStreamBuilder *b; close_in(); G.in_rate = rate; G.in_retry = now() + 1; atomic_store(&G.mr, atomic_load(&G.mw));
         if (!AAudio_createStreamBuilder(&b)) {
             AAudioStreamBuilder_setDirection(b, AAUDIO_DIRECTION_INPUT); AAudioStreamBuilder_setFormat(b, AAUDIO_FORMAT_PCM_I16); AAudioStreamBuilder_setChannelCount(b, 1);
-            AAudioStreamBuilder_setSampleRate(b, (int32_t)rate); AAudioStreamBuilder_setInputPreset(b, AAUDIO_INPUT_PRESET_VOICE_RECOGNITION); AAudioStreamBuilder_setDataCallback(b, hear, 0);
+            AAudioStreamBuilder_setSampleRate(b, (int32_t)rate); hint(b, "AAudioStreamBuilder_setInputPreset", AAUDIO_INPUT_PRESET_VOICE_RECOGNITION); AAudioStreamBuilder_setDataCallback(b, hear, 0);
             if (AAudioStreamBuilder_openStream(b, &G.in)) G.in = 0; else AAudioStream_requestStart(G.in);
             AAudioStreamBuilder_delete(b);
         }

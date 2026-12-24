@@ -5,6 +5,7 @@ import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.PictureInPictureParams;
+import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
@@ -20,7 +21,6 @@ import android.graphics.drawable.InsetDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.Environment;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.TextUtils;
@@ -52,7 +52,7 @@ import org.json.JSONException;
 
 /** The player: its display and its buttons. Before that, the first-time setup. */
 public final class MainActivity extends Activity implements Choreographer.FrameCallback {
-    private static final int ZIP = 1, FOLDER = 2, MIC = 3, NOTIFY = 4;
+    private static final int ZIP = 1, FOLDER = 2, MIC = 3, NOTIFY = 4, FILES = 5;
     interface Display {
         void refresh(Native.Status s);
         /** Where the display is inside this view. */
@@ -121,7 +121,11 @@ public final class MainActivity extends Activity implements Choreographer.FrameC
     }
     /** Our own file dialogs and permission questions are not "leaving". */
     private void stay() { away = true; updatePip(); }
-    @Override public void startActivityForResult(Intent i, int req, Bundle b) { stay(); super.startActivityForResult(i, req, b); }
+    @Override public void startActivityForResult(Intent i, int req, Bundle b) {
+        stay();
+        try { super.startActivityForResult(i, req, b); }
+        catch (ActivityNotFoundException e) { away = false; message(getString(R.string.no_picker)); }      // some players come without the system's file dialog
+    }
     @Override protected void onResume() { super.onResume(); away = false; }
 
     private void build() {
@@ -144,21 +148,30 @@ public final class MainActivity extends Activity implements Choreographer.FrameC
 
     private int dp(float v) { return Math.round(v * getResources().getDisplayMetrics().density); }
     private void bars(boolean show) {
+        if (Build.VERSION.SDK_INT < 30) return;                  // never hidden there
         WindowInsetsController w = getWindow().getDecorView().getWindowInsetsController();
         if (w == null) return;
         w.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
         if (show) w.show(WindowInsets.Type.systemBars()); else w.hide(WindowInsets.Type.systemBars());
+    }
+    /** Keeps the contents clear of the system's bars and the camera hole. */
+    @SuppressWarnings("deprecation")
+    private static void clear(View l, int margin) {
+        l.setPadding(margin, margin, margin, margin);
+        l.setOnApplyWindowInsetsListener((v, i) -> {
+            if (Build.VERSION.SDK_INT >= 30) {
+                android.graphics.Insets s = i.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                v.setPadding(s.left + margin, s.top + margin, s.right + margin, s.bottom + margin);
+            } else v.setPadding(i.getSystemWindowInsetLeft() + margin, i.getSystemWindowInsetTop() + margin, i.getSystemWindowInsetRight() + margin, i.getSystemWindowInsetBottom() + margin);
+            return i;
+        });
     }
     private LinearLayout page() {
         LinearLayout l = new LinearLayout(this);
         l.setOrientation(LinearLayout.VERTICAL);
         l.setGravity(Gravity.CENTER);
         l.setBackgroundColor(0xFF17181A);
-        l.setOnApplyWindowInsetsListener((v, i) -> {
-            android.graphics.Insets s = i.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
-            v.setPadding(s.left + dp(16), s.top + dp(16), s.right + dp(16), s.bottom + dp(16));
-            return i;
-        });
+        clear(l, dp(16));
         setContentView(l);
         return l;
     }
@@ -178,13 +191,18 @@ public final class MainActivity extends Activity implements Choreographer.FrameC
     private void setupScreen() {
         LinearLayout l = page();
         label(l, getString(R.string.app_name), Color.WHITE, 24);
-        if (!Environment.isExternalStorageManager()) {
+        if (!Setup.files(this)) {
             label(l, getString(R.string.need_files, Setup.music(this).getPath()), 0xFFCCCCCC, 15);
-            step(l, R.string.allow_files, v -> startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:" + getPackageName()))));
+            step(l, R.string.allow_files, v -> allowFiles());
         } else {
             label(l, getString(R.string.need_firmware), 0xFFCCCCCC, 15);
             step(l, R.string.pick_zip, v -> pickZip());
         }
+    }
+    private void allowFiles() {
+        Uri app = Uri.parse("package:" + getPackageName());
+        if (Build.VERSION.SDK_INT >= 30) startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, app));
+        else requestPermissions(new String[] {Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE}, FILES);
     }
     private void pickZip() { startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true), ZIP); }
 
@@ -297,11 +315,7 @@ public final class MainActivity extends Activity implements Choreographer.FrameC
             side(f, R.drawable.ic_power, R.string.power, Native.POWER, 1);
         }
         l.addView(f, new LinearLayout.LayoutParams(-1, 0, 1));
-        l.setOnApplyWindowInsetsListener((v, i) -> {
-            android.graphics.Insets s = i.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
-            v.setPadding(s.left, s.top, s.right, s.bottom);
-            return i;
-        });
+        clear(l, 0);
         setContentView(l);
         bar = top;
         lcd = device = d;
@@ -421,7 +435,13 @@ public final class MainActivity extends Activity implements Choreographer.FrameC
             requestPermissions(new String[] {Manifest.permission.RECORD_AUDIO}, MIC);
         }
     }
-    @Override public void onRequestPermissionsResult(int req, String[] p, int[] r) { if (req == MIC && r.length > 0) Native.allowMic(r[0] == PackageManager.PERMISSION_GRANTED); }
+    @Override public void onRequestPermissionsResult(int req, String[] p, int[] r) {
+        if (req == MIC && r.length > 0) Native.allowMic(r[0] == PackageManager.PERMISSION_GRANTED);
+        if (req != FILES || r.length == 0) return;               // empty: the question was interrupted
+        if (Setup.files(this)) { if (shown) build(); }
+        else if (!shouldShowRequestPermissionRationale(Manifest.permission.WRITE_EXTERNAL_STORAGE))      // "don't ask again": only the settings are left
+            startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName())));
+    }
     /** The display alone, for the small window. It has no border, whatever its size. */
     private static final class Glass extends View implements Display {
         private final Lcd lcd = new Lcd();

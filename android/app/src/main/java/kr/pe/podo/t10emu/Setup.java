@@ -1,9 +1,12 @@
 package kr.pe.podo.t10emu;
 
+import android.Manifest;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Environment;
 import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
@@ -53,7 +56,13 @@ final class Setup {
         String[] z = firmware(c).list((d, n) -> n.toLowerCase(Locale.ROOT).endsWith(".zip")), u = new File(data(c), "ui").list();
         return (z != null && z.length > 0) || (u != null && u.length > 0);
     }
-    static boolean ready(Context c) { return Environment.isExternalStorageManager() && hasFirmware(c); }
+    /** May the app read and write the user's folder? Before Android 11 this is an ordinary permission. */
+    static boolean files(Context c) {
+        if (Build.VERSION.SDK_INT >= 30) return Environment.isExternalStorageManager();
+        return c.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+                && c.checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
+    }
+    static boolean ready(Context c) { return files(c) && hasFirmware(c); }
 
     /** Copies one of Samsung's update archives into the app. It is kept only if there is a YP-T10 firmware in it. */
     static void importFirmware(Context c, Uri zip) throws IOException {
