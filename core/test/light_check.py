@@ -105,7 +105,12 @@ def screen_off(m, run, press):
     display(m, press)
     press(OK, UP, UP, OK)                              # 화면 꺼짐 > 15초 (지금 값이 처음 값인 1분이라고 본다)
     on = L.t10_backlight(m.m)
-    run(11)
+    fade = []
+    for _ in range(1100):
+        run(0.01)
+        fade.append([L.t10_light(m.m, 1 << b) for b in range(1, 8)])
+    part = [f for f in fade if 0 < max(f) and min(f) < FULL]
+    check("버튼 불이 한꺼번에 서서히 꺼짐", 30 < len(part) < 50 and all(min(f) == max(f) for f in part) and part == sorted(part, reverse=True), f"{len(part) / 100}초")
     keys = L.t10_light(m.m, OK), L.t10_backlight(m.m)
     check("버튼 불이 화면보다 먼저 꺼짐", keys == (0, on), str(keys))
     run(7)

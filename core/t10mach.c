@@ -31,7 +31,7 @@ struct t10 {
     uint32_t ext[5];                        /* levels driven into the GPIO pins from outside, ports A..E */
     uint16_t adc[8]; uint8_t adcq[8]; int nadc;   /* channel levels (10 bit), finished conversions */
     t10bt bt; uint32_t dll, ier, rxpos, thre; uint64_t txend;     /* UART0: divisor latch, interrupt enable, DMA write position, "transmitter empty" pending, end of transmission */
-    struct { uint16_t reg[1024], ptr; uint8_t shift, addr, scl, sda; int bit, nbyte, state; uint32_t lit; uint64_t turn[7]; } tp;     /* touch chip on I2C */
+    struct { uint16_t reg[1024], ptr; uint8_t shift, addr, scl, sda, hi; int bit, nbyte, state; uint32_t lit; uint64_t turn[7]; } tp;     /* touch chip on I2C */
     struct { uint64_t edge; uint8_t pin, on, n, addr, reg[6]; } bl;          /* backlight driver */
     int64_t clock; uint32_t rtcset[7]; int rtcdirty;      /* seconds at tick 0; values being set */
     int idle;                               /* the scheduler found nothing to run */
@@ -175,9 +175,9 @@ static int tp_byte(t10 *m, uint8_t v)        /* received one; 1 = acknowledge */
     if (n == 0) { m->tp.addr = v; return v >> 1 == 0x2C; }
     if (n == 1) m->tp.ptr = (uint16_t)(v << 8);
     else if (n == 2) m->tp.ptr |= v;
-    else if (n & 1) m->tp.reg[m->tp.ptr & 1023] = (uint16_t)(v << 8);
+    else if (n & 1) m->tp.hi = v;           /* takes effect with the low byte */
     else {
-        m->tp.reg[m->tp.ptr & 1023] |= v;
+        m->tp.reg[m->tp.ptr & 1023] = (uint16_t)(m->tp.hi << 8 | v);
         if (m->trace) m->trace(m->tud, 'T', m->tp.ptr, m->tp.reg[m->tp.ptr & 1023], u5_get_reg(m->cpu, 14), now(m));
         if (m->tp.ptr == 0x0E || m->tp.ptr == 0x22) led_turn(m);
         m->tp.ptr++;
@@ -223,7 +223,8 @@ uint32_t t10_lights(t10 *m)                 /* register 0x0E: outputs in the hig
     return on;
 }
 /* Registers 0x24..0x27 hold one byte per LED, low byte first: brightness in bits 0..4, effect in bits 5..7. What the effects look like is
- * a guess from when the firmware uses them: 0 = at once, 2 = fade when switched, 6 and 7 (while charging) = swell and fade repeatedly. */
+ * a guess from when the firmware uses them: 2 = fade in and out, 0 = steady; it is set just before all lights go out after a while without
+ * a touch, and they fade then too; 6 and 7 (while charging) = swell and fade repeatedly. A fade is even to the eye: light = time squared. */
 #define LED_SWELL (T10_TPS * 2ull)
 int t10_light(t10 *m, uint32_t button)       /* 0..31 << 8 */
 {
@@ -233,7 +234,7 @@ int t10_light(t10 *m, uint32_t button)       /* 0..31 << 8 */
     i = led[b]; v = m->tp.reg[0x24 + i / 2] >> (i & 1 ? 8 : 0) & 0xFF;
     on = m->tp.lit >> i & 1; fx = v >> 5; t = now(m) - m->tp.turn[i];
     if (fx >= 6 && on) { t %= LED_SWELL; k = (uint32_t)((t < LED_SWELL / 2 ? t : LED_SWELL - t) * 512 / LED_SWELL); }
-    else if (fx == 2 && t < LED_FADE) { k = (uint32_t)(t * 256 / LED_FADE); if (!on) k = 256 - k; }
+    else if ((fx == 2 || !on) && t < LED_FADE) { k = (uint32_t)(t * 256 / LED_FADE); if (!on) k = 256 - k; k = (k * k + 128) >> 8; }
     else if (!on) k = 0;
     return (int)((v & 31) * k);
 }

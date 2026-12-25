@@ -263,9 +263,9 @@ static void picture(t10s *s)
 }
 int t10s_lights(t10s *s, uint8_t out[7])
 {
-    static uint8_t A[17]; int i, any = 0;
-    if (!A[16]) for (i = 1; i < 17; i++) A[i] = (uint8_t)(255 * gamma(i / 16.0) + 0.5);
-    for (i = 0; i < 7; i++) { int v = s->m ? (t10_light(s->m, (uint32_t)KEY[i]) + 128) >> 8 : 0; out[i] = A[v > 16 ? 16 : v]; any |= out[i]; }
+    static uint8_t A[257]; int i, any = 0;                  /* finer than the 16 steps of the chip: a fade must not end with a jump */
+    if (!A[256]) for (i = 1; i < 257; i++) A[i] = (uint8_t)(255 * gamma(i / 256.0) + 0.5);
+    for (i = 0; i < 7; i++) { int v = s->m ? (t10_light(s->m, (uint32_t)KEY[i]) + 8) >> 4 : 0; out[i] = A[v > 256 ? 256 : v]; any |= out[i]; }
     return any;
 }
 
