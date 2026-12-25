@@ -20,6 +20,10 @@
 #define SCREEN (T10S_W * T10S_H)
 static const int KEY[7] = { T10_LEFT, T10_BACK, T10_UP, T10_OK, T10_MENU, T10_RIGHT, T10_DOWN };
 
+typedef struct { uint32_t w, h, px, py, yuv; } layer;
+typedef struct { layer l[3]; int W, H; uint32_t len; } scene;           /* what is on the display; the pixels follow each other in a buffer */
+#define MAXPIX (3 * 1024 * T10S_H * 2)
+
 struct t10s {
     t10sconf c; char *src, *data, *user, *uis;
     char ui[T10FW_NAME], next[T10FW_NAME], last[T10FW_NAME];          /* in use, wanted, the one before (in case installing fails) */
@@ -33,6 +37,7 @@ struct t10s {
     uint32_t writes, seen; uint64_t wrote_at; int dirty;
     char note[160]; int sticky;               /* sticky: a failed installation, shown until the next switch-on */
     uint32_t pix[SCREEN], raw[SCREEN]; uint32_t serial; uint64_t shown; int light; uint8_t dim[256];
+    scene sc; uint8_t *lcd[2]; int which, drawn;                /* the display's memory when it was last drawn (lcd[which]) */
     int mic; int16_t pcm[8192 * 2];
     FILE *rf; char rpath[PATHMAX];           /* last user file read */
 };
@@ -195,29 +200,47 @@ static int m_disk(void *ud, int drive, int write, uint32_t lba, uint32_t n, uint
 static uint32_t rd(t10 *m, uint32_t o) { return t10_reg(m, 0xF0000000u + o); }
 static uint8_t clip(int v) { return (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v); }
 /* the LCD controller's three layers, laid over each other; magenta (565 F81F) is transparent except in the lowest */
-static void compose(t10 *m, uint32_t *out)
+static int fetch(t10 *m, scene *c, uint8_t *b)               /* collect the registers and the pixels of the lines that are visible */
 {
-    static const uint32_t BASE[3] = { 0x68, 0x8C, 0xB0 }; uint32_t size = rd(m, 0x5C), on = rd(m, 0); int W = size & 0xFFFF, H = size >> 16, i, x, y;
-    uint16_t line[1024]; uint8_t yy[1024], uu[512], vv[512];
-    for (i = 0; i < SCREEN; i++) out[i] = 0xFF000000u;
-    if (W < 1 || H < 1) return;
-    if (W > T10S_W) W = T10S_W;
-    if (H > T10S_H) H = T10S_H;
+    static const uint32_t BASE[3] = { 0x68, 0x8C, 0xB0 }; uint32_t size = rd(m, 0x5C), on = rd(m, 0), i, y;
+    memset(c, 0, sizeof *c); c->W = size & 0xFFFF; c->H = size >> 16;
+    if (c->W < 1 || c->H < 1) return 0;
+    if (c->W > T10S_W) c->W = T10S_W;
+    if (c->H > T10S_H) c->H = T10S_H;
     for (i = 0; i < 3; i++) if (on >> (i + 1) & 1) {
-        uint32_t b = BASE[i], ctl = rd(m, b), pos = rd(m, b + 4), sz = rd(m, b + 8), at = rd(m, b + 12); int w = sz & 0xFFFF, h = sz >> 16, px = pos & 0xFFFF, py = pos >> 16;
-        if (w < 1 || h < 1 || w > 1024 || h > 1024 || at >> 28 != 2) continue;
-        for (y = 0; y < h && py + y < H; y++) {
-            uint32_t *o = out + (py + y) * T10S_W;
-            if ((ctl & 0x1F) == 0x13) {
-                if (t10_read(m, at + y * w, yy, w) || t10_read(m, rd(m, b + 0x14) + y / 2 * (w / 2), uu, w / 2) || t10_read(m, rd(m, b + 0x18) + y / 2 * (w / 2), vv, w / 2)) break;
-                for (x = 0; x < w && px + x < W; x++) {
-                    int l = (yy[x] - 16) * 298 + 128, u = uu[x / 2] - 128, v = vv[x / 2] - 128;
-                    uint32_t c = 0xFF000000u | (uint32_t)clip((l + 409 * v) >> 8) << 16 | (uint32_t)clip((l - 100 * u - 208 * v) >> 8) << 8 | clip((l + 516 * u) >> 8);
-                    if (!i || (c & 0xFFFFFF) != 0xF800F8) o[px + x] = c;
+        uint32_t r = BASE[i], pos = rd(m, r + 4), sz = rd(m, r + 8), at = rd(m, r + 12), w = sz & 0xFFFF, h = sz >> 16; layer *l = &c->l[i];
+        if (w < 1 || h < 1 || w > 1024 || h > 1024 || at >> 28 != 2 || (pos & 0xFFFF) >= (uint32_t)c->W || pos >> 16 >= (uint32_t)c->H) continue;
+        l->px = pos & 0xFFFF; l->py = pos >> 16; l->w = w; l->h = h < c->H - l->py ? h : c->H - l->py; l->yuv = (rd(m, r) & 0x1F) == 0x13;
+        for (y = 0; y < l->h; y++) {
+            uint8_t *o = b + c->len;
+            if (l->yuv) {
+                if (t10_read(m, at + y * w, o, w) || t10_read(m, rd(m, r + 0x14) + y / 2 * (w / 2), o + w, w / 2) || t10_read(m, rd(m, r + 0x18) + y / 2 * (w / 2), o + w + w / 2, w / 2)) break;
+            } else if (t10_read(m, at + y * w * 2, o, w * 2)) break;
+            c->len += w * 2;
+        }
+        l->h = y;
+    }
+    return 1;
+}
+static void compose(const scene *c, const uint8_t *b, uint32_t *out)
+{
+    uint32_t i, y; int x;
+    for (i = 0; i < SCREEN; i++) out[i] = 0xFF000000u;
+    for (i = 0; i < 3; i++) {
+        const layer *l = &c->l[i]; int n = (int)l->w < c->W - (int)l->px ? (int)l->w : c->W - (int)l->px;
+        for (y = 0; y < l->h; y++, b += l->w * 2) {
+            uint32_t *o = out + (l->py + y) * T10S_W + l->px;
+            if (l->yuv) {
+                const uint8_t *uu = b + l->w, *vv = uu + l->w / 2; int gu = 0, rv = 0, bu = 0;
+                for (x = 0; x < n; x++) {
+                    int a = (b[x] - 16) * 298 + 128; uint32_t p;
+                    if (!(x & 1)) { int u = uu[x / 2] - 128, v = vv[x / 2] - 128; rv = 409 * v; gu = -100 * u - 208 * v; bu = 516 * u; }
+                    p = 0xFF000000u | (uint32_t)clip((a + rv) >> 8) << 16 | (uint32_t)clip((a + gu) >> 8) << 8 | clip((a + bu) >> 8);
+                    if (!i || (p & 0xFFFFFF) != 0xF800F8) o[x] = p;
                 }
-            } else {
-                if (t10_read(m, at + y * w * 2, line, w * 2)) break;
-                for (x = 0; x < w && px + x < W; x++) { uint32_t c = line[x]; if (!i || c != 0xF81F) o[px + x] = 0xFF000000u | (c >> 11) << 19 | (c >> 5 & 63) << 10 | (c & 31) << 3; }
+            } else for (x = 0; x < n; x++) {
+                uint32_t p = b[2 * x] | (uint32_t)b[2 * x + 1] << 8, q = 0xFF000000u | (p >> 11) << 19 | (p >> 5 & 63) << 10 | (p & 31) << 3;
+                o[x] = i && p == 0xF81F ? o[x] : q;
             }
         }
     }
@@ -226,7 +249,13 @@ static double gamma(double v) { return pow(v, 1 / 2.2); }     /* light to pixel 
 static void picture(t10s *s)
 {
     uint32_t n[SCREEN]; int light = s->m ? t10_backlight(s->m) : 0, i;
-    if (light && s->m) compose(s->m, n); else for (i = 0; i < SCREEN; i++) n[i] = 0xFF000000u;
+    if (light && s->m) {                                     /* most of the time nothing has moved: then there is nothing to draw */
+        scene c; int k = !s->which, same;
+        fetch(s->m, &c, s->lcd[k]); same = s->drawn && !memcmp(&c, &s->sc, sizeof c) && !memcmp(s->lcd[k], s->lcd[!k], c.len);
+        if (same && light == s->light) return;
+        s->sc = c; s->which = k; s->drawn = 1;
+        if (same) memcpy(n, s->raw, sizeof n); else compose(&c, s->lcd[k], n);
+    } else { s->drawn = 0; for (i = 0; i < SCREEN; i++) n[i] = 0xFF000000u; }
     if (light == s->light && !memcmp(n, s->raw, sizeof n)) return;
     if (light != s->light) { double k = light >= 26700 ? 1 : gamma(light / 26700.0); for (i = 0; i < 256; i++) s->dim[i] = (uint8_t)(i * k); s->light = light; }
     memcpy(s->raw, n, sizeof n); s->serial++;
@@ -379,7 +408,8 @@ t10s *t10s_open(const t10sconf *c)
     t10s *s = calloc(1, sizeof *s); int r, dir = 0;
     if (!s) return 0;
     s->c = *c; s->src = dup(c->sources_dir); s->data = dup(c->data_dir); s->user = dup(c->user_dir); s->light = -1;
-    if (!s->src || !s->data || !s->user || strlen(s->data) + 80 > PATHMAX || strlen(s->src) + 80 > PATHMAX) goto bad;
+    s->lcd[0] = malloc(MAXPIX); s->lcd[1] = malloc(MAXPIX);
+    if (!s->lcd[0] || !s->lcd[1] || !s->src || !s->data || !s->user || strlen(s->data) + 80 > PATHMAX || strlen(s->src) + 80 > PATHMAX) goto bad;
     if (!(s->uis = malloc(strlen(s->data) + 4))) goto bad;
     sprintf(s->uis, "%s/ui", s->data); if (pl_mkdir(s->data) || pl_mkdir(s->uis)) goto bad;
     while (strlen(s->user) > 1 && ends(s->user, "/")) s->user[strlen(s->user) - 1] = 0;
@@ -397,13 +427,13 @@ t10s *t10s_open(const t10sconf *c)
     picture(s); return s;
 bad:
     stop_machine(s); if (s->fold) u5f_free(s->fold);
-    free(s->src); free(s->data); free(s->user); free(s->uis); free(s); return 0;
+    free(s->src); free(s->data); free(s->user); free(s->uis); free(s->lcd[0]); free(s->lcd[1]); free(s); return 0;
 }
 void t10s_close(t10s *s)
 {
     if (!s) return;
     t10s_save(s, 1); stop_machine(s); unread(s); if (s->fold) u5f_free(s->fold);
-    free(s->src); free(s->data); free(s->user); free(s->uis); free(s);
+    free(s->src); free(s->data); free(s->user); free(s->uis); free(s->lcd[0]); free(s->lcd[1]); free(s);
 }
 static uint32_t usual(uint32_t hz)                           /* the clock divider only comes close to the usual rates */
 {
