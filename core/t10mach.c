@@ -159,13 +159,37 @@ static void tp_load(t10 *m)                  /* next byte to send */
     m->tp.nbyte++; m->tp.bit = 0;
 }
 static uint32_t led_mask(const t10 *m) { return m->tp.reg[0x0E] & m->tp.reg[0x0E] >> 8 & m->tp.reg[0x22] & 0x7F; }
-#define LED_FADE (T10_TPS * 2 / 5)
-static void led_turn(t10 *m)                 /* note when each LED was switched; one that is still fading turns back from where it is */
+/* How the chip lights its LEDs. Registers 0x24..0x27 hold one byte per LED, low byte first: brightness in bits 0..4, effect in bits 5..7.
+ * Register 0x23 holds two times in units of 12.5 ms, A in the high byte and B in the low one. The names of the effects and the unit are
+ * from Sony's driver for the SO340010 (include/linux/so340010.h in their U8500 kernel). It does not say which time is which: that A is for
+ * getting brighter and B for getting darker is an assumption, and so is the exact shape of the triangle. */
+enum { RAMP_UP_DN = 0, RAMP_UP = 2, RAMP_DN = 4, CLIPPED_TRIANGLE = 6, SQUARE_WAVE = 7 };
+static uint32_t led_byte(const t10 *m, int i) { return m->tp.reg[0x24 + i / 2] >> (i & 1 ? 8 : 0) & 0xFF; }
+static uint64_t led_time(const t10 *m, int up) { return (m->tp.reg[0x23] >> (up ? 8 : 0) & 0xFF) * (uint64_t)(T10_TPS / 80); }
+static uint64_t led_ramp(const t10 *m, int i, int up)            /* how long this LED takes to go all the way up or down */
 {
-    uint32_t v = led_mask(m);
-    for (int i = 0; i < 7; i++) if ((v ^ m->tp.lit) >> i & 1) {
-        uint64_t t = now(m) - m->tp.turn[i];
-        m->tp.turn[i] = now(m) - (t < LED_FADE ? LED_FADE - t : 0);
+    uint32_t fx = led_byte(m, i) >> 5;
+    return fx == RAMP_UP_DN || fx == (up ? RAMP_UP : RAMP_DN) ? led_time(m, up) : 0;
+}
+static uint32_t led_level(const t10 *m, int i)                   /* 0..256 */
+{
+    uint32_t on = m->tp.lit >> i & 1, fx = led_byte(m, i) >> 5; uint64_t t = now(m) - m->tp.turn[i], a, b;
+    if (on && fx >= CLIPPED_TRIANGLE) {
+        a = led_time(m, 1); b = led_time(m, 0); if (!(a + b)) return 256;
+        t %= a + b;
+        if (fx == SQUARE_WAVE) return t < a ? 256 : 0;
+        t = (t < a ? t * 512 / a : (a + b - t) * 512 / b); return t > 256 ? 256 : (uint32_t)t;
+    }
+    a = led_ramp(m, i, (int)on); if (t >= a) return on ? 256 : 0;
+    t = t * 256 / a; return (uint32_t)(on ? t : 256 - t);
+}
+static void led_turn(t10 *m)                 /* note when each LED was switched; one that is still changing goes on from where it is */
+{
+    uint32_t v = led_mask(m), k[7], i;
+    for (i = 0; i < 7; i++) k[i] = led_level(m, (int)i);
+    for (i = 0; i < 7; i++) if ((v ^ m->tp.lit) >> i & 1) {
+        uint32_t on = v >> i & 1; m->tp.turn[i] = now(m);
+        if (led_byte(m, (int)i) >> 5 < CLIPPED_TRIANGLE) m->tp.turn[i] -= led_ramp(m, (int)i, (int)on) * (on ? k[i] : 256 - k[i]) / 256;
     }
     m->tp.lit = v;
 }
@@ -222,21 +246,13 @@ uint32_t t10_lights(t10 *m)                 /* register 0x0E: outputs in the hig
     for (int i = 0; i < 7; i++) if (v >> i & 1) on |= button[i];
     return on;
 }
-/* Registers 0x24..0x27 hold one byte per LED, low byte first: brightness in bits 0..4, effect in bits 5..7. What the effects look like is
- * a guess from when the firmware uses them: 2 = fade in and out, 0 = steady; it is set just before all lights go out after a while without
- * a touch, and they fade then too; 6 and 7 (while charging) = swell and fade repeatedly. A fade is even to the eye: light = time squared. */
-#define LED_SWELL (T10_TPS * 2ull)
-int t10_light(t10 *m, uint32_t button)       /* 0..31 << 8 */
+int t10_light(t10 *m, uint32_t button)       /* 0..31 << 8; a ramp is even to the eye: light = level squared */
 {
     static const uint8_t led[8] = { 0, 1, 0, 2, 3, 4, 5, 6 };                /* by bit number of the button */
-    int b = 1, i, on, fx; uint32_t v, k = 256; uint64_t t;
+    int b = 1; uint32_t k;
     while (b < 7 && !(button >> b & 1)) b++;
-    i = led[b]; v = m->tp.reg[0x24 + i / 2] >> (i & 1 ? 8 : 0) & 0xFF;
-    on = m->tp.lit >> i & 1; fx = v >> 5; t = now(m) - m->tp.turn[i];
-    if (fx >= 6 && on) { t %= LED_SWELL; k = (uint32_t)((t < LED_SWELL / 2 ? t : LED_SWELL - t) * 512 / LED_SWELL); }
-    else if ((fx == 2 || !on) && t < LED_FADE) { k = (uint32_t)(t * 256 / LED_FADE); if (!on) k = 256 - k; k = (k * k + 128) >> 8; }
-    else if (!on) k = 0;
-    return (int)((v & 31) * k);
+    k = led_level(m, led[b]);
+    return (int)((led_byte(m, led[b]) & 31) * ((k * k + 128) >> 8));
 }
 /* ---- LCD backlight: AAT3151 on GPIO A26. Bursts of rising edges: 17..21 choose a register, 1..16 set it; a burst ends when the pin
  * stays high for 0.5 ms, and 0.5 ms low switches the driver off. Tables from the data sheet (AnalogicTech 3151.2007.03). ---- */

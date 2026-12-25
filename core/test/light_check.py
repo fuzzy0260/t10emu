@@ -81,12 +81,22 @@ def brightness(m, run, press):
     run(0.4)
     check("켜자마자는 백라이트가 꺼져 있음", L.t10_backlight(m.m) == 0)
     seen = []
-    for _ in range(24):
+    for _ in range(40):
         run(0.05)
         seen.append(L.t10_light(m.m, OK))
     L.t10_pin(m.m, 1, 28, 0)
-    run(5.9)
-    check("버튼 불이 서서히 켜짐", seen == sorted(seen) and seen[0] == 0 and seen[-1] == FULL and len(set(seen)) > 5, f"{len(set(seen))}단계")
+    run(5.1)
+    up = 0.05 * sum(0 < x < FULL for x in seen)
+    check("버튼 불이 펌웨어가 정한 1초 동안 켜짐", seen == sorted(seen) and seen[0] == 0 and seen[-1] == FULL and 0.9 <= up <= 1.05, f"{up:.2f}초")
+    L.t10_touch(m.m, OK)
+    run(0.1)
+    down = L.t10_light(m.m, OK), L.t10_light(m.m, UP)
+    L.t10_touch(m.m, 0)
+    run(0.5)
+    half = L.t10_light(m.m, OK)
+    run(0.8)
+    check("누른 버튼은 바로 꺼지고 떼면 서서히 켜짐", down == (0, FULL) and 0 < half < FULL and L.t10_light(m.m, OK) == FULL, f"{down} {half}")
+    press(BACK)
     display(m, press)
     press(DOWN, OK)                                    # 밝기 조절
     got = [L.t10_backlight(m.m)]
@@ -110,7 +120,7 @@ def screen_off(m, run, press):
         run(0.01)
         fade.append([L.t10_light(m.m, 1 << b) for b in range(1, 8)])
     part = [f for f in fade if 0 < max(f) and min(f) < FULL]
-    check("버튼 불이 한꺼번에 서서히 꺼짐", 30 < len(part) < 50 and all(min(f) == max(f) for f in part) and part == sorted(part, reverse=True), f"{len(part) / 100}초")
+    check("버튼 불이 한꺼번에 펌웨어가 정한 0.4초 동안 꺼짐", 36 <= len(part) <= 41 and all(min(f) == max(f) for f in part) and part == sorted(part, reverse=True), f"{len(part) / 100}초")
     keys = L.t10_light(m.m, OK), L.t10_backlight(m.m)
     check("버튼 불이 화면보다 먼저 꺼짐", keys == (0, on), str(keys))
     run(7)

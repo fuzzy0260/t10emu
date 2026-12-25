@@ -79,7 +79,9 @@ def main():
                 seen.append(app.held)
             mouse("<ButtonRelease-1>", play.RIGHT)
             got["slide"] = seen + [app.held]
-            yield 1.5
+            yield 0.5
+            got["rise"] = app.lights[list(play.PADS).index("up")]
+            yield 1.0
             yield from click(play.HOLD)
             shot("before")
             yield from click(play.LEFT)
@@ -118,7 +120,7 @@ def main():
             far = lambda a, b: abs(got[a] - got[b]).mean()
             check("그림의 오른쪽 버튼으로 이동", far("music", "video") > 20, f"{far('music', 'video'):.0f}")
             check("버튼 불이 신호대로 보임", (got["boot"], got["on"], got["press"]) == (0, 0xFE, 0xFE & ~play.UP), " ".join(hex(got[k]) for k in ("boot", "on", "press")))
-            check("버튼 불이 서서히 꺼짐", 0 < got["fade"] < play.KEY_STEPS, f"0.2초 뒤 {got['fade']}/{play.KEY_STEPS}")
+            check("누른 버튼은 바로 꺼지고 떼면 서서히 켜짐", got["fade"] == 0 < got["rise"] < play.KEY_STEPS, f"누르고 0.2초 뒤 {got['fade']}, 떼고 0.5초 뒤 {got['rise']}/{play.KEY_STEPS}")
             check("끌면 버튼을 옮겨 감", got["slide"] == [play.UP, play.OK, play.RIGHT, 0], str(got["slide"]))
             check("홀드 중에는 터치가 안 먹음", far("before", "held") < 15, f"{far('before', 'held'):.0f}")
             check("홀드를 풀면 다시 먹음", far("held", "free") > 20, f"{far('held', 'free'):.0f}")
