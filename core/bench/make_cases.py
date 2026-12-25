@@ -1,5 +1,5 @@
 """bench가 재생할 사례를 만든다: 부팅, 메뉴, 형식별 음악, 동영상.
-사용법: python core/bench/make_cases.py <출력 폴더> [data 폴더]
+사용법: python core/bench/make_cases.py <출력 폴더> [data 폴더 [사례 이름...]]
 사례에는 펌웨어와 그 메모리가 들어 있으므로 Git에 넣지 않는다. t10_save의 형식이 바뀌면 다시 만든다."""
 import ctypes as C
 import os
@@ -29,6 +29,8 @@ CASES = {       # 이름: (파일, 넣을 폴더, 기록 전에 누를 버튼, �
     "wma": ("fmt5.wma", "Music", [(OK, 1.8), (OK, 1.5)], [], 5),
     "aac": ("fmt1.aac", "Music", [(OK, 1.8), (OK, 1.5)], [], 5),
     "svi": ("video.svi", "Video", [(RIGHT, 1.5), (OK, 2.5), (OK, 1.5)], [], 5),
+    "cold-mp3": ("tone44.mp3", "Music", None, [(OK, 1.8), (OK, 1.5)] + DNSE, 17),       # 저장 상태가 없어 32비트에서도 쓸 수 있다
+    "cold-wmv": ("video.wmv", "Video", None, [(RIGHT, 1.5), (OK, 2.5), (OK, 1.5)], 16),
     "wmv": ("video.wmv", "Video", [(RIGHT, 1.5), (OK, 2.5), (OK, 1.5)], [], 5),
 }
 
@@ -70,7 +72,8 @@ def one(name, out, src):
                 pin(port, bit, 1)
             run(1.2)
             pin(1, 28, 0, 1200)
-            run(sec - 1.2)
+            run(6.3)
+            t = 7.5
         else:
             L.t10_set_clock(m.m, 1798039800)
             for port, bit in ((1, 28), (1, 27), (0, 20)):
@@ -88,13 +91,13 @@ def one(name, out, src):
             snap = C.string_at(p, n.value)
             L.t10_buf_free(p)
             events, rec = [], []
-            for b, s in during:
-                for v, d in ((b, 0.12), (0, s)):
-                    L.t10_touch(m.m, v)
-                    events.append((round(t * 1000), 9, v, 0))
-                    run(d)
-                    t += d
-            run(sec - t)
+        for b, s in during:
+            for v, d in ((b, 0.12), (0, s)):
+                L.t10_touch(m.m, v)
+                events.append((round(t * 1000), 9, v, 0))
+                run(d)
+                t += d
+        run(sec - t)
         rom = open(ROM, "rb").read()
         ev, disk = b"".join(struct.pack("<4I", *e) for e in events), b"".join(rec)
         rec = None
@@ -112,6 +115,8 @@ if __name__ == "__main__":
         one(os.environ["CASE"], out, src)
         sys.exit()
     os.makedirs(out, exist_ok=True)
+    if len(sys.argv) > 3:
+        CASES = {n: CASES[n] for n in sys.argv[3:]}
     ps = [(n, subprocess.Popen([sys.executable, *sys.argv], env={**os.environ, "CASE": n})) for n in CASES]
     bad = [n for n, p in ps if p.wait()]
     print("실패: " + ", ".join(bad) if bad else f"사례 {len(ps)}개")

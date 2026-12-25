@@ -58,6 +58,8 @@ static uint32_t *slot(t10 *m, uint32_t pa)
     return &m->page[k][(pa & 0xFFF) >> 2];
 }
 static uint8_t *phys(t10 *m, uint32_t pa, uint32_t n);
+/* the CPU keeps decoded instructions: whatever writes to its memory from outside must say so */
+static void wrote(t10 *m, const void *p, uint32_t n) { u5_ram_written(m->cpu, p, n); }
 uint32_t t10_reg(t10 *m, uint32_t pa) { return *slot(m, pa); }
 void t10_set_reg(t10 *m, uint32_t pa, uint32_t v) { *slot(m, pa) = v; }
 
@@ -275,7 +277,7 @@ static void bt_poll(t10 *m)
 {
     uint32_t ctl = t10_reg(m, 0xF0040124), size = t10_reg(m, 0xF0040120), dst = t10_reg(m, 0xF0040110); uint8_t *ring, b;
     if (!(ctl & 1) || !size || t10_reg(m, 0xF0040100) != 0xF0055000 || !(ring = phys(m, dst, size))) return;
-    while (t10bt_recv(&m->bt, &b, 1, now(m))) { ring[m->rxpos] = b; m->rxpos = (m->rxpos + 1) % size; }
+    while (t10bt_recv(&m->bt, &b, 1, now(m))) { ring[m->rxpos] = b; wrote(m, ring + m->rxpos, 1); m->rxpos = (m->rxpos + 1) % size; }
 }
 /* ---- GDMA channel 0 between a ring buffer and the I2S port: playing, or recording with source and destination swapped.
  * One interrupt per block; the position in the ring is dmapos. ---- */
@@ -305,6 +307,7 @@ static void mic_get(t10 *m, uint32_t n)       /* the block just recorded; silenc
     if (!dst) return;
     memset(dst, 0, n);
     for (uint32_t i = 0; i < n / 4 && m->micr != m->micw; i++, m->micr++) memcpy(dst + i * 2, m->mic + (m->micr % PCM_FRAMES) * 2, 4);
+    wrote(m, dst, n);
 }
 /* PCK_DAI 0xF3000054: PLL0 * (65536 - K) / 65536 is the codec's master clock, 256 times the sample rate */
 uint32_t t10_audio_hz(t10 *m)
@@ -381,6 +384,7 @@ static void wmv_done(t10 *m)
         uint8_t *in = phys(m, word(m, ARG + 0x1C), len), *tab = phys(m, word(m, ARG + 0x40), T10VC1_TABLES), *cur[3];
         for (int i = 0; i < 3; i++) cur[i] = phys(m, word(m, ARG + 0x24 + i * 4), n >> (i ? 2 : 0));
         r = in && tab && cur[0] && cur[1] && cur[2] ? t10vc1_decode(m->sub.vc1, tab, in, len, cur) : -1;
+        for (int i = 0; i < 3; i++) if (cur[i]) wrote(m, cur[i], n >> (i ? 2 : 0));
         put(m, STATE, r < 0 ? 0xE : 0xF, 2); if (r >= 0) put(m, ARG + 0x48, (uint32_t)r, 4);
         m->sub.reply[0] = 4; m->sub.reply[1] = r < 0 ? 0xFFFFFFFFu : 1; m->sub.nreply = 2;
         if (m->trace) m->trace(m->tud, 'V', cmd, (uint32_t)r, len, now(m));
@@ -406,6 +410,7 @@ static void sub_done(t10 *m)
         }
         r = in ? t10m4v_decode(m->sub.m4v, in, len, cmd == 2, cur, ref, &used) : M4V_END;
         t10m4v_info(m->sub.m4v, &w, &h, &prof);
+        if (cmd == 3) for (int i = 0; i < 3; i++) if (cur[i]) wrote(m, cur[i], (uint32_t)(((w + 15) & ~15) * ((h + 15) & ~15)) >> (i ? 2 : 0));
         put(m, RES, r == M4V_VOL ? 0xFFFFFFFFu : r == M4V_I ? 1 : r == M4V_P ? 2 : r == M4V_SKIPPED ? 5 : 0, 4);
         put(m, RES + 4, r == M4V_VOL ? 0 : (uint32_t)r, 4); put(m, RES + 8, used, 4);
         put(m, RES + 0x10, (uint32_t)w, 4); put(m, RES + 0x14, (uint32_t)h, 4); put(m, RES + 0x44, (uint32_t)prof, 4);
@@ -427,6 +432,7 @@ static void blit(t10 *m, uint32_t ctl)
     s = phys(m, *slot(m, 0xF6000000), sl * (h - 1) + w); d = phys(m, *slot(m, 0xF600001C), dl * (w - 1) + h);
     if ((ctl >> 8 & 15) != 3 || !s || !d) { if (m->trace) m->trace(m->tud, 'G', ctl, *slot(m, 0xF6000000), u5_get_reg(m->cpu, 15), now(m)); return; }
     for (uint32_t y = 0; y < h; y++) for (uint32_t x = 0; x < w; x++) d[x * dl + h - 1 - y] = s[y * sl + x];
+    wrote(m, d, dl * (w - 1) + h);
 }
 static void uart_irq(t10 *m) { irq_line(m, 18, m->thre && (m->ier & 2)); }
 static uint64_t next_event(t10 *m)
@@ -673,7 +679,7 @@ static const struct fw { const char *name; uint32_t size, idle, hisr, task, nand
 };
 enum { IDLE_CODE = 0xE5920000, NAND_CODE = 0xE92D407C };
 static uint32_t word(t10 *m, uint32_t a) { uint8_t *p = phys(m, a, 4); uint32_t v = 0; if (p) memcpy(&v, p, 4); return v; }
-static void put(t10 *m, uint32_t a, uint32_t v, int n) { uint8_t *p = phys(m, a, n); if (p) memcpy(p, &v, n); }
+static void put(t10 *m, uint32_t a, uint32_t v, int n) { uint8_t *p = phys(m, a, n); if (p) { memcpy(p, &v, n); wrote(m, p, n); } }
 enum { VOLUME = 0x72 };                       /* offset in the settings, r0 at fw.limit */
 static int start_hle(t10 *m, uint32_t pc)
 {
@@ -726,7 +732,9 @@ static uint32_t transfer(t10 *m, int drive, int write, uint32_t lba, uint32_t n,
 {
     uint32_t end = drive == T10_USER ? m->dsec : HIDDEN_SECTORS; uint8_t *p;
     if (lba > end || n > end - lba || n > SDRAM_SIZE / 512 || !(p = phys(m, va, n * 512))) { note(m, 'D', lba, n); return 0xFFFFFFFFu; }
-    return m->disk(m->dud, drive, write, lba, n, p) ? 0xFFFFFFFFu : 0;
+    if (m->disk(m->dud, drive, write, lba, n, p)) return 0xFFFFFFFFu;
+    if (!write) wrote(m, p, n * 512);
+    return 0;
 }
 static uint32_t nand_ioctl(t10 *m, uint32_t fn, uint32_t arg)
 {
@@ -838,7 +846,7 @@ static uint8_t *phys(t10 *m, uint32_t pa, uint32_t n)
     return NULL;
 }
 int t10_read(t10 *m, uint32_t pa, void *dst, uint32_t n) { uint8_t *p = phys(m, pa, n); if (!p) return -1; memcpy(dst, p, n); return 0; }
-int t10_write(t10 *m, uint32_t pa, const void *src, uint32_t n) { uint8_t *p = phys(m, pa, n); if (!p) return -1; memcpy(p, src, n); return 0; }
+int t10_write(t10 *m, uint32_t pa, const void *src, uint32_t n) { uint8_t *p = phys(m, pa, n); if (!p) return -1; memcpy(p, src, n); wrote(m, p, n); return 0; }
 
 /* ---- saved state ---- */
 typedef struct { uint8_t *p; size_t n, cap; int loading, bad; } snap;
